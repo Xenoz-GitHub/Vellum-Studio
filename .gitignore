@@ -9,3 +9,9 @@ coverage/
 
 # User uploads (runtime data)
 uploads/
+
+# Cloudflare local secrets and build output
+.dev.vars*
+.cloudflare/
+.cloudflare-secrets*
+.tmp-bench/

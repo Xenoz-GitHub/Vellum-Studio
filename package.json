@@ -14,10 +14,14 @@
     "icons": "node scripts/generate-icons.mjs",
     "android:build": "node scripts/android-build.mjs",
     "android:publish": "node scripts/android-build.mjs --publish-only",
-    "build:server": "esbuild server.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outfile=build/server.mjs --log-level=warning"
+    "build:server": "esbuild server.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outfile=build/server.mjs --log-level=warning",
+    "cf:dev": "cf dev --mode cloudflare",
+    "cf:build": "cf build --mode cloudflare",
+    "cf:deploy": "cf deploy --mode cloudflare"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
+    "@neondatabase/serverless": "^1.2.2",
     "@resvg/resvg-js": "^2.6.2",
     "@tailwindcss/vite": "^4.3.3",
     "@types/multer": "^2.3.0",
@@ -39,11 +43,13 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.0-rc.8",
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
+    "cf": "^1.0.0-rc.7",
     "drizzle-kit": "^0.31.11",
     "esbuild": "^0.28.2",
     "tailwindcss": "^4.3.3",
@@ -57,6 +63,13 @@
     "image-size": "^2.3.0",
     "@esbuild-kit/core-utils": {
       "esbuild": "^0.25.12"
-    }
+    },
+    "ws": "^8.22.3"
+  },
+  "allowScripts": {
+    "workerd@1.20261127.1": true,
+    "workerd@1.20261129.1": true,
+    "esbuild@0.25.12": true,
+    "esbuild@0.28.2": true
   }
 }

@@ -27,10 +27,22 @@ import {
 } from '../core/seed-data.ts';
 import { BUILTIN_CUSTOM_COMPONENTS } from '../core/component-registry.ts';
 import type { PresentationDocument } from '../core/schema.ts';
+import { isWorkersRuntime } from '../server/platform-types.ts';
 
 let seedPromise: Promise<void> | null = null;
+let seedVerified = false;
 
 export async function ensureSeeded(): Promise<void> {
+  if (isWorkersRuntime()) {
+    // On Workers each request has a small query budget and promises must not be
+    // shared between requests, so only check that the catalog exists. The full
+    // seed runs from the Node.js server (npm run dev / npm start).
+    if (seedVerified) return;
+    const rows = await db.select({ id: templates.id }).from(templates).limit(1);
+    if (rows.length === 0) console.warn('Catalog is empty: run the Node.js server once to seed the database.');
+    seedVerified = true;
+    return;
+  }
   if (!seedPromise) {
     seedPromise = runIdempotentSeed().catch((err) => {
       seedPromise = null;

@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import { isWorkersRuntime } from './platform-types.ts';
 
 /**
  * Production security middleware for the Express server: security headers,
@@ -22,8 +23,10 @@ export interface SecurityHeaderOptions {
   frameAncestors?: string[];
 }
 
-export function securityHeaders(options: SecurityHeaderOptions) {
-  const connect = new Set<string>(["'self'"]);
+/** The Content-Security-Policy for the web app (without upgrade-insecure-requests). */
+export function buildContentSecurityPolicy(options: Pick<SecurityHeaderOptions, 'connectOrigins' | 'frameAncestors'>): string {
+  // blob: lets the Android app read exported files the page creates.
+  const connect = new Set<string>(["'self'", 'blob:']);
   for (const o of options.connectOrigins || []) {
     const origin = originOf(o);
     if (origin) connect.add(origin);
@@ -32,7 +35,7 @@ export function securityHeaders(options: SecurityHeaderOptions) {
   connect.add('https://*.neon.tech');
   const frameAncestors = ["'self'", ...(options.frameAncestors || [])].join(' ');
 
-  const csp = [
+  return [
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
@@ -47,20 +50,33 @@ export function securityHeaders(options: SecurityHeaderOptions) {
     "form-action 'self'",
     `frame-ancestors ${frameAncestors}`,
   ].join('; ');
+}
+
+/** Headers sent on every response (the CSP and HSTS are added separately). */
+export function baseSecurityHeaders(options: Pick<SecurityHeaderOptions, 'frameAncestors'>): Record<string, string> {
+  const headers: Record<string, string> = {
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    // Allows the Google sign-in popup to report back to the opener.
+    'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+    'X-DNS-Prefetch-Control': 'off',
+  };
+  // X-Frame-Options can't list other origins; when extra embedders are allowed,
+  // the CSP frame-ancestors directive alone governs framing.
+  if (!options.frameAncestors?.length) headers['X-Frame-Options'] = 'SAMEORIGIN';
+  return headers;
+}
+
+export function securityHeaders(options: SecurityHeaderOptions) {
+  const csp = buildContentSecurityPolicy(options);
   // Only ask browsers to upgrade sub-requests when the page itself came over HTTPS.
   const secureCsp = `${csp}; upgrade-insecure-requests`;
+  const base = baseSecurityHeaders(options);
 
   return (req: Request, res: Response, next: NextFunction) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    // X-Frame-Options can't list other origins; when extra embedders are allowed,
-    // the CSP frame-ancestors directive alone governs framing.
-    if (!options.frameAncestors?.length) res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-    // Allows the Google sign-in popup to report back to the opener.
-    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
-    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
-    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    for (const [name, value] of Object.entries(base)) res.setHeader(name, value);
     if (options.isProduction) {
       // The dev server injects inline scripts for hot reload, so CSP is production-only.
       res.setHeader('Content-Security-Policy', req.secure ? secureCsp : csp);
@@ -70,6 +86,18 @@ export function securityHeaders(options: SecurityHeaderOptions) {
     }
     next();
   };
+}
+
+/**
+ * The visitor's IP address. On Cloudflare the edge sets CF-Connecting-IP (and
+ * visitors cannot override it); elsewhere Express's req.ip honours TRUST_PROXY.
+ */
+export function clientIp(req: Request): string {
+  if (isWorkersRuntime()) {
+    const header = req.headers['cf-connecting-ip'];
+    if (typeof header === 'string' && header) return header;
+  }
+  return req.ip || 'unknown';
 }
 
 export interface RateLimitOptions {
@@ -82,18 +110,22 @@ export interface RateLimitOptions {
   message?: string;
 }
 
-/** Fixed-window, in-memory rate limiter (per server instance). */
+/** Fixed-window, in-memory rate limiter (per server instance / Worker isolate). */
 export function rateLimit(options: RateLimitOptions) {
   const buckets = new Map<string, { count: number; resetAt: number }>();
-  const sweep = setInterval(() => {
-    const now = Date.now();
+  let nextSweep = 0;
+
+  // Expired buckets are swept during requests (timers are not allowed at Worker startup).
+  const sweep = (now: number) => {
+    if (now < nextSweep) return;
+    nextSweep = now + Math.max(10_000, options.windowMs);
     for (const [k, b] of buckets) if (b.resetAt <= now) buckets.delete(k);
-  }, Math.max(10_000, options.windowMs));
-  sweep.unref?.();
+  };
 
   return (req: Request, res: Response, next: NextFunction) => {
-    const key = (options.key ? options.key(req) : req.ip) || 'unknown';
+    const key = (options.key ? options.key(req) : clientIp(req)) || 'unknown';
     const now = Date.now();
+    sweep(now);
     let bucket = buckets.get(key);
     if (!bucket || bucket.resetAt <= now) {
       bucket = { count: 0, resetAt: now + options.windowMs };

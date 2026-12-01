@@ -1,0 +1,32 @@
+import { bindings, defineConfig } from 'cf/config';
+
+/**
+ * Cloudflare Workers deployment (free plan friendly).
+ *
+ * Build and deploy:  npm run cf:deploy
+ * Secrets (set once): DATABASE_URL, GUEST_TOKEN_SECRET; optional ADMIN_EMAILS, GEMINI_API_KEY.
+ */
+export default defineConfig({
+  worker: {
+    name: 'vellum-studio',
+    entrypoint: './src/worker.ts',
+    compatibilityDate: '2026-11-01',
+    compatibilityFlags: ['nodejs_compat'],
+    assets: {
+      // Page routes such as /dashboard load the single-page app.
+      notFoundHandling: 'single-page-application',
+      // Everything else is a static file served without running the Worker.
+      runWorkerFirst: ['/api/*', '/sitemap.xml', '/robots.txt'],
+    },
+    env: {
+      ASSETS: bindings.assets(),
+      // Uploaded images and documents.
+      UPLOADS: bindings.kv(),
+      NODE_ENV: bindings.text('production'),
+      NEON_AUTH_URL: bindings.text('https://ep-solitary-butterfly-bdmhkkvn.neonauth.c-8.us-east-2.aws.neon.tech/neondb/auth'),
+      DATABASE_URL: bindings.secret(),
+      GUEST_TOKEN_SECRET: bindings.secret(),
+    },
+    observability: { enabled: true },
+  },
+});

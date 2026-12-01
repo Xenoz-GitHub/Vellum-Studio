@@ -1,10 +1,5 @@
-import 'dotenv/config';
 import { config as dotenvConfig } from 'dotenv';
 import express from 'express';
-
-// Explicitly load .env.local first, then .env as fallback
-dotenvConfig({ path: '.env.local' });
-dotenvConfig({ path: '.env' });
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -50,7 +45,9 @@ import {
   UploadRejectedError,
   storeAndProcessUploadedFile,
 } from './src/services/file-processor.ts';
-import { securityHeaders, rateLimit } from './src/server/security.ts';
+import { securityHeaders, rateLimit, clientIp } from './src/server/security.ts';
+import { platform } from './src/server/platform.ts';
+import { SAFE_KEY, isWorkersRuntime, mimeForName } from './src/server/platform-types.ts';
 import {
   issueGuestToken,
   issueShareUnlock,
@@ -81,10 +78,19 @@ import { exportPresentationToPptxBuffer } from './src/core/pptx-adapter.ts';
 import { DESIGN_TOKEN_PRESETS } from './src/core/seed-data.ts';
 import { z } from 'zod';
 
-const IS_PRODUCTION = process.env.NODE_ENV === 'production' || process.argv.includes('--production');
+// On Node.js, load .env.local first, then .env. On Cloudflare Workers, variables
+// and secrets come from the Worker's configuration instead.
+const IS_WORKERS = isWorkersRuntime();
+if (!IS_WORKERS) {
+  dotenvConfig({ path: '.env.local', quiet: true });
+  dotenvConfig({ path: '.env', quiet: true });
+}
+
+const IS_PRODUCTION =
+  IS_WORKERS || process.env.NODE_ENV === 'production' || (process.argv || []).includes('--production');
 if (IS_PRODUCTION) process.env.NODE_ENV = 'production';
 const PORT = Number(process.env.PORT) || 3000;
-const app = express();
+export const app = express();
 app.disable('x-powered-by');
 
 // Behind a reverse proxy / load balancer, set TRUST_PROXY to the number of proxy
@@ -114,7 +120,7 @@ const guestSessionLimiter = rateLimit({ windowMs: 60 * 60_000, max: 60, message:
 const shareVerifyLimiter = rateLimit({
   windowMs: 15 * 60_000,
   max: 10,
-  key: (req) => `${req.ip}|${req.params.token}`,
+  key: (req) => `${clientIp(req)}|${req.params.token}`,
   message: 'Too many password attempts. Wait 15 minutes and try again.',
 });
 const previewLimiter = rateLimit({ windowMs: 60_000, max: 40 });
@@ -134,13 +140,7 @@ const upload = multer({
 });
 
 const BUNDLED_ASSETS_DIR = path.resolve(process.cwd(), 'src', 'assets');
-const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
 const RASTER_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
-
-function isInsideDir(dir: string, target: string): boolean {
-  const rel = path.relative(dir, target);
-  return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
-}
 
 function sniffImageMime(buf: Buffer): string | null {
   if (buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
@@ -157,17 +157,16 @@ function sniffImageMime(buf: Buffer): string | null {
 async function resolveLocalImageAsset(src: string): Promise<{ base64: string; mime: string } | null> {
   try {
     const clean = decodeURIComponent(String(src).split(/[?#]/)[0]);
-    let target: string;
+    if (!RASTER_EXTENSIONS.has(path.extname(clean).toLowerCase())) return null;
+    let bytes: Uint8Array | null = null;
     if (clean.startsWith('/src/assets/')) {
-      target = path.resolve(BUNDLED_ASSETS_DIR, clean.slice('/src/assets/'.length));
-      if (!isInsideDir(BUNDLED_ASSETS_DIR, target)) return null;
+      // The platform keeps reads inside the bundled assets folder.
+      bytes = await platform.readBundledAsset(clean.slice('/src/assets/'.length));
     } else if (clean.startsWith('/api/assets/file/')) {
-      target = path.join(UPLOADS_DIR, path.basename(clean));
-    } else {
-      return null;
+      bytes = (await platform.uploads.get(path.basename(clean)))?.bytes ?? null;
     }
-    if (!RASTER_EXTENSIONS.has(path.extname(target).toLowerCase())) return null;
-    const buf = await fs.readFile(target);
+    if (!bytes) return null;
+    const buf = Buffer.from(bytes);
     const mime = sniffImageMime(buf);
     if (!mime) return null;
     return { base64: buf.toString('base64'), mime };
@@ -285,30 +284,21 @@ app.get('/api/catalog/fonts', async (_req, res) => {
   }
 });
 
-const ASSET_MIME: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.gif': 'image/gif',
-  '.svg': 'image/svg+xml',
-  '.pdf': 'application/pdf',
-  '.woff2': 'font/woff2',
-  '.ttf': 'font/ttf',
-  '.otf': 'font/otf',
-};
 // Served inline (for <img>/@font-face); everything else is a download.
 const INLINE_ASSET_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.woff2', '.ttf', '.otf']);
 
 app.get('/api/assets/file/:filename', async (req, res) => {
   const safeName = path.basename(String(req.params.filename));
-  if (!/^[A-Za-z0-9._-]{1,120}$/.test(safeName)) {
+  if (!SAFE_KEY.test(safeName)) {
     return res.status(404).json({ error: 'Asset not found.' });
   }
   try {
-    const data = await fs.readFile(path.join(UPLOADS_DIR, safeName));
+    const file = await platform.uploads.get(safeName);
+    if (!file) return res.status(404).json({ error: 'Asset not found.' });
+    const data = Buffer.from(file.bytes);
     const ext = path.extname(safeName).toLowerCase();
-    res.setHeader('Content-Type', ASSET_MIME[ext] || 'application/octet-stream');
+    // The type always comes from the server-chosen extension, never from stored metadata.
+    res.setHeader('Content-Type', mimeForName(safeName));
     res.setHeader('X-Content-Type-Options', 'nosniff');
     // Even if a user-supplied file is opened directly, it can never run scripts on this origin.
     res.setHeader('Content-Security-Policy', "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox");
@@ -842,8 +832,11 @@ app.delete('/api/share-links/:id', requireAuthOrDemo, async (req: AuthRequest, r
   }
 });
 
-// Export to real editable PPTX
+// Export to real editable PPTX (Node.js only; on Cloudflare Workers the browser builds the file).
 app.post('/api/presentations/:id/export/pptx', requireAuthOrDemo, async (req: AuthRequest, res) => {
+  if (IS_WORKERS) {
+    return res.status(501).json({ error: 'PowerPoint files are built in your browser. Update the page and try again.' });
+  }
   try {
     const deck = await getPresentationById(req.params.id);
     if (!deck || deck.ownerUid !== req.authUser!.uid) {
@@ -976,7 +969,8 @@ app.delete('/api/uploads/:id', requireAuthOrDemo, async (req: AuthRequest, res) 
       .where(and(eq(uploadedAssets.id, assetId), eq(uploadedAssets.ownerUid, req.authUser!.uid)));
 
     if (rows[0].storagePath) {
-      await fs.unlink(rows[0].storagePath).catch(() => {});
+      // Rows store a bare key (or, for older Node.js rows, a full path ending in the key).
+      await platform.uploads.delete(rows[0].storagePath.split(/[\\/]/).pop() || '').catch(() => {});
     }
 
     res.json({ ok: true });
@@ -1364,7 +1358,7 @@ app.post('/api/ai/compose', generateLimiter, requireAuthOrDemo, async (req: Auth
 
 // Client-reported activity: only everyday editing actions (server-side actions such as
 // exports and generation are recorded by their own routes).
-const TRACKABLE_ACTIONS = new Set(['edit_slide', 'insert_component']);
+const TRACKABLE_ACTIONS = new Set(['edit_slide', 'insert_component', 'export_pptx']);
 
 app.post('/api/activity/track', requireAuthOrDemo, async (req: AuthRequest, res) => {
   const action = String(req.body?.action || 'edit_slide');
@@ -1783,7 +1777,9 @@ async function startServer() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
-    const { createServer: createViteServer } = await import('vite');
+    // Variable specifier: keeps Vite out of the Cloudflare Worker bundle.
+    const viteModule = 'vite';
+    const { createServer: createViteServer } = (await import(/* @vite-ignore */ viteModule)) as typeof import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -1798,4 +1794,13 @@ async function startServer() {
   });
 }
 
-startServer();
+/**
+ * Cloudflare Workers entry (src/worker.ts): the web app's files are served by
+ * Workers Static Assets, so only the API and error handling are mounted here.
+ */
+export function createWorkersApp() {
+  app.use(jsonErrorHandler);
+  return app;
+}
+
+if (!IS_WORKERS) startServer();

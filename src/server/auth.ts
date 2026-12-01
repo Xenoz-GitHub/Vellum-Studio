@@ -58,20 +58,22 @@ function decodeJson(segment: string): Record<string, unknown> | null {
   }
 }
 
-function verifySignature(alg: string, data: Buffer, signature: Buffer, jwk: Jwk): boolean {
-  const key = crypto.createPublicKey({ key: jwk, format: 'jwk' });
-  switch (alg) {
-    case 'EdDSA':
-      return crypto.verify(null, data, key, signature);
-    case 'RS256':
-      return crypto.verify('sha256', data, key, signature);
-    case 'PS256':
-      return crypto.verify('sha256', data, { key, padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: 32 }, signature);
-    case 'ES256':
-      return crypto.verify('sha256', data, { key, dsaEncoding: 'ieee-p1363' }, signature);
-    default:
-      return false;
-  }
+// WebCrypto parameters per JWT algorithm (works the same on Node.js and Cloudflare Workers).
+const JWT_ALGORITHMS: Record<string, { importParams: AlgorithmIdentifier | RsaHashedImportParams | EcKeyImportParams; verifyParams: AlgorithmIdentifier | RsaPssParams | EcdsaParams }> = {
+  EdDSA: { importParams: { name: 'Ed25519' }, verifyParams: { name: 'Ed25519' } },
+  RS256: { importParams: { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, verifyParams: { name: 'RSASSA-PKCS1-v1_5' } },
+  PS256: { importParams: { name: 'RSA-PSS', hash: 'SHA-256' }, verifyParams: { name: 'RSA-PSS', saltLength: 32 } },
+  // JWT ES256 signatures are raw r||s, which is WebCrypto's ECDSA format.
+  ES256: { importParams: { name: 'ECDSA', namedCurve: 'P-256' }, verifyParams: { name: 'ECDSA', hash: 'SHA-256' } },
+};
+
+async function verifySignature(alg: string, data: Uint8Array, signature: Uint8Array, jwk: Jwk): Promise<boolean> {
+  const params = JWT_ALGORITHMS[alg];
+  if (!params) return false;
+  const { kty, crv, x, y, n, e } = jwk as Record<string, string | undefined>;
+  const publicJwk = Object.fromEntries(Object.entries({ kty, crv, x, y, n, e }).filter(([, v]) => v !== undefined));
+  const key = await globalThis.crypto.subtle.importKey('jwk', publicJwk as JsonWebKey, params.importParams, false, ['verify']);
+  return globalThis.crypto.subtle.verify(params.verifyParams, key, signature as BufferSource, data as BufferSource);
 }
 
 export function looksLikeJwt(token: string): boolean {
@@ -86,7 +88,7 @@ export async function verifyJwt(token: string, resolver: JwksResolver = defaultJ
   const payload = decodeJson(p);
   if (!header || !payload) return null;
   const alg = String(header.alg || '');
-  if (!['EdDSA', 'RS256', 'PS256', 'ES256'].includes(alg)) return null; // rejects "none" and HMAC algs
+  if (!Object.hasOwn(JWT_ALGORITHMS, alg)) return null; // rejects "none" and HMAC algs
   const kid = typeof header.kid === 'string' ? header.kid : undefined;
 
   const pickKey = (keys: Jwk[]) => keys.find((k) => (kid ? k.kid === kid : true) && (!k.alg || k.alg === alg));
@@ -96,7 +98,7 @@ export async function verifyJwt(token: string, resolver: JwksResolver = defaultJ
 
   let valid = false;
   try {
-    valid = verifySignature(alg, Buffer.from(`${h}.${p}`), Buffer.from(s, 'base64url'), jwk);
+    valid = await verifySignature(alg, new TextEncoder().encode(`${h}.${p}`), new Uint8Array(Buffer.from(s, 'base64url')), jwk);
   } catch {
     valid = false;
   }
@@ -214,18 +216,36 @@ export function verifyGuestToken(token: string): string | null {
 
 // ----------------------------------------------------------------------------- Share link secrets
 
-/** Salted scrypt hash for share-link passwords: "scrypt$<salt>$<hash>". */
-export function hashSharePassword(password: string): string {
-  const salt = crypto.randomBytes(16);
-  const hash = crypto.scryptSync(password, salt, 32);
-  return `scrypt$${salt.toString('base64url')}$${hash.toString('base64url')}`;
+const SHARE_PBKDF2_ITERATIONS = 20_000;
+
+/**
+ * The password is first keyed with a server secret (so a database leak alone is
+ * not enough to guess passwords offline), then stretched with salted PBKDF2.
+ * The work factor stays small enough for the Workers Free CPU limit; online
+ * guessing is rate limited separately.
+ */
+function sharePasswordKey(password: string): Buffer {
+  return crypto.createHmac('sha256', `share-password:${guestSecret()}`).update(password).digest();
 }
 
-/** Constant-time check; also accepts legacy unsalted SHA-256 hashes. */
+/** Share-link password hash: "pbkdf2$<iterations>$<salt>$<hash>". */
+export function hashSharePassword(password: string): string {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.pbkdf2Sync(sharePasswordKey(password), salt, SHARE_PBKDF2_ITERATIONS, 32, 'sha256');
+  return `pbkdf2$${SHARE_PBKDF2_ITERATIONS}$${salt.toString('base64url')}$${hash.toString('base64url')}`;
+}
+
+/** Constant-time check; also accepts earlier scrypt and unsalted SHA-256 hashes. */
 export function verifySharePassword(password: string, stored: string): boolean {
   let expected: Buffer;
   let actual: Buffer;
-  if (stored.startsWith('scrypt$')) {
+  if (stored.startsWith('pbkdf2$')) {
+    const [, iterStr, saltB64, hashB64] = stored.split('$');
+    const iterations = Number(iterStr);
+    if (!Number.isInteger(iterations) || iterations < 1000 || iterations > 1_000_000 || !saltB64 || !hashB64) return false;
+    expected = Buffer.from(hashB64, 'base64url');
+    actual = crypto.pbkdf2Sync(sharePasswordKey(password), Buffer.from(saltB64, 'base64url'), iterations, expected.length, 'sha256');
+  } else if (stored.startsWith('scrypt$')) {
     const [, saltB64, hashB64] = stored.split('$');
     if (!saltB64 || !hashB64) return false;
     expected = Buffer.from(hashB64, 'base64url');

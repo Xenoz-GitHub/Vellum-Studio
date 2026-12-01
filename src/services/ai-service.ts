@@ -1,4 +1,4 @@
-import fs from 'node:fs/promises';
+import { platform } from '../server/platform.ts';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import type { DesignTokens, PresentationDocument, SlideOutlineItem } from '../core/schema.ts';
 import { extractSemanticBlocks } from '../core/tokenizer.ts';
@@ -47,6 +47,11 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
+/** Upload rows store either a bare key or (older rows) a full path; the key is the file name. */
+function storageKey(storagePath: string): string {
+  return storagePath.split(/[\\/]/).pop() || '';
+}
+
 async function buildMultimodalParts(
   sources: GenerationSourceInput[],
   referenceImages: GenerationSourceInput[]
@@ -56,7 +61,9 @@ async function buildMultimodalParts(
   for (const src of sources) {
     if (src.kind === 'pdf' || src.kind === 'image') {
       try {
-        const buf = await fs.readFile(src.storagePath);
+        const file = await platform.uploads.get(storageKey(src.storagePath));
+        if (!file) continue;
+        const buf = Buffer.from(file.bytes);
         parts.push({ text: `Source file "${src.filename}" (ID: ${src.id}):` });
         parts.push({
           inlineData: {
@@ -77,7 +84,9 @@ async function buildMultimodalParts(
   for (const ref of referenceImages) {
     if (ref.kind === 'image' && ref.mimeType !== 'image/svg+xml') {
       try {
-        const buf = await fs.readFile(ref.storagePath);
+        const file = await platform.uploads.get(storageKey(ref.storagePath));
+        if (!file) continue;
+        const buf = Buffer.from(file.bytes);
         parts.push({ text: `Visual reference image "${ref.filename}":` });
         parts.push({
           inlineData: {

@@ -1,32 +1,21 @@
-import { drizzle } from 'drizzle-orm/node-postgres';
-import { Pool } from 'pg';
-import * as schema from './schema.ts';
+import { platform } from '../server/platform.ts';
+import type { AppDatabase } from '../server/platform-types.ts';
 
-declare global {
-  var _postgresPool: Pool | undefined;
+/**
+ * The database is created on first use, so environment variables loaded at
+ * startup are always in place and nothing connects at import time.
+ */
+let instance: AppDatabase | null = null;
+
+function database(): AppDatabase {
+  if (!instance) instance = platform.createDatabase();
+  return instance;
 }
 
-export const createPool = () => {
-  if (!global._postgresPool) {
-    const connectionString = process.env.DATABASE_URL || 
-      `postgresql://${process.env.SQL_USER}:${process.env.SQL_PASSWORD}@${process.env.SQL_HOST}/${process.env.SQL_DB_NAME}`;
-    
-    // TLS certificates are verified by default. Only set DB_SSL_REJECT_UNAUTHORIZED=false
-    // for a database that uses a self-signed certificate on a trusted private network.
-    const verifyTls = process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false';
-    global._postgresPool = new Pool({
-      connectionString,
-      ssl: process.env.DATABASE_URL ? { rejectUnauthorized: verifyTls } : undefined,
-      max: 10,
-      connectionTimeoutMillis: 15000,
-    });
-
-    global._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle SQL pool client:', err);
-    });
-  }
-  return global._postgresPool;
-};
-
-const pool = createPool();
-export const db = drizzle(pool, { schema });
+export const db: AppDatabase = new Proxy({} as AppDatabase, {
+  get(_target, prop) {
+    const real = database() as unknown as Record<PropertyKey, unknown>;
+    const value = real[prop];
+    return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(real) : value;
+  },
+});

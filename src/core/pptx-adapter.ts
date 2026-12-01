@@ -1,6 +1,5 @@
 import PptxGenJS from 'pptxgenjs';
 import JSZip from 'jszip';
-import { Resvg } from '@resvg/resvg-js';
 import {
   type PresentationDocument,
   type PresentationElement,
@@ -52,21 +51,48 @@ export function stripExternalSvgRefs(svg: string): string {
   });
 }
 
-function rasterizeSvgToPngDataUri(rawSvg: string, targetPxWidth: number): string {
-  const svg = stripExternalSvgRefs(rawSvg);
-  const fitWidth = Math.max(64, Math.min(2400, Math.round(targetPxWidth)));
-  const resvg = new Resvg(svg, {
-    fitTo: { mode: 'width', value: fitWidth },
-  });
-  const pngData = resvg.render();
-  const pngBuffer = pngData.asPng();
-  return `data:image/png;base64,${Buffer.from(pngBuffer).toString('base64')}`;
+/** Turns SVG markup into a PNG data URI of the given pixel width. */
+export type SvgRasterizer = (svg: string, pxWidth: number) => Promise<string>;
+export type LocalAssetResolver = (src: string) => Promise<{ base64: string; mime: string } | null>;
+
+/** Node.js rasterizer (native resvg). Loaded lazily so browser and Workers bundles never include it. */
+const nodeRasterizer: SvgRasterizer = async (svg, pxWidth) => {
+  const moduleName = '@resvg/resvg-js';
+  const { Resvg } = (await import(/* @vite-ignore */ moduleName)) as typeof import('@resvg/resvg-js');
+  const png = new Resvg(svg, { fitTo: { mode: 'width', value: pxWidth } }).render().asPng();
+  return `data:image/png;base64,${Buffer.from(png).toString('base64')}`;
+};
+
+export interface PptxBuildOptions {
+  resolveLocalAsset?: LocalAssetResolver;
+  rasterize?: SvgRasterizer;
 }
 
+/** Node.js: returns the .pptx file as a Buffer. */
 export async function exportPresentationToPptxBuffer(
   doc: PresentationDocument,
-  resolveLocalAsset?: (src: string) => Promise<{ base64: string; mime: string } | null>
+  resolveLocalAsset?: LocalAssetResolver,
+  rasterize: SvgRasterizer = nodeRasterizer
 ): Promise<Buffer> {
+  const pptx = await buildPresentationPptx(doc, { resolveLocalAsset, rasterize });
+  const out = await pptx.write({ outputType: 'nodebuffer' });
+  return Buffer.isBuffer(out) ? out : Buffer.from(out as ArrayBuffer);
+}
+
+/** Browser: returns the .pptx file as a Blob. */
+export async function exportPresentationToPptxBlob(doc: PresentationDocument, options: Required<Pick<PptxBuildOptions, 'rasterize'>> & PptxBuildOptions): Promise<Blob> {
+  const pptx = await buildPresentationPptx(doc, options);
+  const blob = (await pptx.write({ outputType: 'blob' })) as Blob;
+  return new Blob([blob], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' });
+}
+
+async function buildPresentationPptx(doc: PresentationDocument, options: PptxBuildOptions): Promise<PptxGenJS> {
+  const { resolveLocalAsset } = options;
+  const rasterize = options.rasterize ?? nodeRasterizer;
+  // External links are dropped so design data can never pull in other files or URLs.
+  const rasterizeSvgToPngDataUri = (rawSvg: string, targetPxWidth: number) =>
+    rasterize(stripExternalSvgRefs(rawSvg), Math.max(64, Math.min(2400, Math.round(targetPxWidth))));
+
   const pptx = new PptxGenJS();
   pptx.title = doc.title;
   pptx.subject = doc.description || 'Created with Vellum Studio';
@@ -89,7 +115,7 @@ export async function exportPresentationToPptxBuffer(
     try {
       const bgSvg = renderSlideBackgroundSvgString(slide, doc.width, doc.height, doc.tokens.colors.background);
       if (bgSvg) {
-        const bgDataUri = rasterizeSvgToPngDataUri(bgSvg, doc.width);
+        const bgDataUri = await rasterizeSvgToPngDataUri(bgSvg, doc.width);
         pSlide.addImage({
           data: bgDataUri,
           x: 0,
@@ -118,7 +144,7 @@ export async function exportPresentationToPptxBuffer(
         if (el.textEffect === 'sticker-outline' || el.textEffect === 'ransom-cutout') {
           try {
             const svg = renderStyledTextSvgString(el);
-            const dataUri = rasterizeSvgToPngDataUri(svg, Math.max(240, el.width * 2));
+            const dataUri = await rasterizeSvgToPngDataUri(svg, Math.max(240, el.width * 2));
             pSlide.addImage({
               data: dataUri,
               x,
@@ -151,7 +177,7 @@ export async function exportPresentationToPptxBuffer(
         if (el.gradient && (el.blur || 0) === 0) {
           try {
             const svg = renderShapeSvgString(el, `sh-${el.id}`);
-            const dataUri = rasterizeSvgToPngDataUri(svg, Math.max(120, el.width * 2));
+            const dataUri = await rasterizeSvgToPngDataUri(svg, Math.max(120, el.width * 2));
             pSlide.addImage({
               data: dataUri,
               x,
@@ -205,7 +231,7 @@ export async function exportPresentationToPptxBuffer(
             el.colorMode ?? 'brand',
             el.id
           );
-          const dataUri = rasterizeSvgToPngDataUri(iconSvg, Math.max(96, el.width * 2));
+          const dataUri = await rasterizeSvgToPngDataUri(iconSvg, Math.max(96, el.width * 2));
           pSlide.addImage({
             data: dataUri,
             x,
@@ -348,7 +374,7 @@ export async function exportPresentationToPptxBuffer(
             } else {
               svg = renderY2kStickerSvgString(el.props, el.id);
             }
-            const dataUri = rasterizeSvgToPngDataUri(svg, Math.max(160, el.width * 2));
+            const dataUri = await rasterizeSvgToPngDataUri(svg, Math.max(160, el.width * 2));
             pSlide.addImage({
               data: dataUri,
               x,
@@ -499,8 +525,7 @@ export async function exportPresentationToPptxBuffer(
     }
   }
 
-  const out = await pptx.write({ outputType: 'nodebuffer' });
-  return Buffer.isBuffer(out) ? out : Buffer.from(out as ArrayBuffer);
+  return pptx;
 }
 
 export interface PptxImportReport {
@@ -511,7 +536,7 @@ export interface PptxImportReport {
 }
 
 export async function importPptxBufferToDocument(
-  buffer: Buffer,
+  buffer: Uint8Array | ArrayBuffer,
   title: string
 ): Promise<{ document: PresentationDocument; report: PptxImportReport }> {
   const zip = await JSZip.loadAsync(buffer);

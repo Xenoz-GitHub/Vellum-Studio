@@ -1,11 +1,11 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import JSZip from 'jszip';
 import { importPptxBufferToDocument, type PptxImportReport } from '../core/pptx-adapter.ts';
 import type { PresentationDocument } from '../core/schema.ts';
+import { platform } from '../server/platform.ts';
+import { mimeForName } from '../server/platform-types.ts';
 
-const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads');
 
 export const ALLOWED_MIME_TYPES = new Set([
   'application/pdf',
@@ -64,10 +64,6 @@ export function sanitizeSvgContent(svgText: string): string {
   return out;
 }
 
-export async function ensureUploadDir(): Promise<void> {
-  await fs.mkdir(UPLOAD_DIR, { recursive: true });
-}
-
 export function inferAssetKind(filename: string, mime: string): 'image' | 'pdf' | 'pptx' | 'docx' | 'font' | 'other' {
   const lower = filename.toLowerCase();
   if (lower.endsWith('.pdf') || mime === 'application/pdf') return 'pdf';
@@ -119,10 +115,8 @@ export async function storeAndProcessUploadedFile(file: {
     throw new UploadRejectedError('This image file appears to be damaged or is not really an image.');
   }
 
-  await ensureUploadDir();
   const id = `asset-${crypto.randomUUID().slice(0, 12)}`;
   const safeName = `${id}${ext}`;
-  const fullPath = path.join(UPLOAD_DIR, safeName);
 
   let bufferToWrite = file.buffer;
   if (ext === '.svg') {
@@ -130,7 +124,7 @@ export async function storeAndProcessUploadedFile(file: {
     bufferToWrite = Buffer.from(clean, 'utf8');
   }
 
-  await fs.writeFile(fullPath, bufferToWrite);
+  await platform.uploads.put(safeName, bufferToWrite, mimeForName(safeName));
 
   const kind = inferAssetKind(file.originalname, file.mimetype);
   let extractedText = '';
@@ -159,7 +153,7 @@ export async function storeAndProcessUploadedFile(file: {
   return {
     id,
     kind,
-    storagePath: fullPath,
+    storagePath: safeName,
     publicUrl: `/api/assets/file/${safeName}`,
     extractedText,
     importedDocument,

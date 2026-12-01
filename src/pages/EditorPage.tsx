@@ -49,7 +49,7 @@ import {
   BarChart3,
   X,
 } from 'lucide-react';
-import { apiDownloadBlob, apiFetch } from '../lib/api';
+import { apiFetch } from '../lib/api';
 import { useAppStore } from '../state/useAppStore';
 import { useEditorStore } from '../state/useEditorStore';
 import { SlideCanvas } from '../components/renderer/SlideCanvas';
@@ -792,10 +792,13 @@ export function EditorPage({ presentationId }: { presentationId: string }) {
     setExportingPptx(true);
     setShowExportMenu(false);
     try {
-      const blob = await apiDownloadBlob(`/api/presentations/${presentationId}/export/pptx`, {
+      // Built in the browser (loaded on demand) so exports never use server CPU.
+      const { exportDeckToPptx } = await import('../lib/pptx-export');
+      const blob = await exportDeckToPptx(doc);
+      apiFetch('/api/activity/track', {
         method: 'POST',
-        body: JSON.stringify({ document: doc }),
-      });
+        body: JSON.stringify({ action: 'export_pptx', meta: { presentationId } }),
+      }).catch(() => {});
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
