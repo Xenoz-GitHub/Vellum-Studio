@@ -280,8 +280,9 @@ the API runs as the `app` Worker (`cloudflare.config.ts`); uploads are stored in
 and PowerPoint files are built in the browser.
 
 ```bash
-npm run cf:dev       # build-time checks: npx cf build --mode cloudflare; local run: npx vite preview --mode cloudflare
-npm run cf:deploy -- --secrets-file .cloudflare-secrets.json
+npm run cf:build                                       # build the Worker and static files
+npx vite preview --mode cloudflare                     # run that build locally in the Workers runtime
+npm run cf:deploy -- --secrets-file .cloudflare-secrets.json   # build and deploy
 ```
 
 `.cloudflare-secrets.json` (git-ignored) holds `DATABASE_URL` and `GUEST_TOKEN_SECRET`;
