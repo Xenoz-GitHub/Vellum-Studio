@@ -11,7 +11,8 @@
     img { width: 72px; height: 72px; }
     h1 { font-size: 1.6rem; margin: 16px 0 8px; }
     p { color: #565B78; max-width: 34ch; margin: 0 auto 20px; line-height: 1.5; }
-    button { height: 44px; padding: 0 22px; border-radius: 999px; border: 0; background: #3530E8; color: #fff; font-weight: 600; font-size: 1rem; }
+    .retry { display: inline-flex; align-items: center; height: 44px; padding: 0 22px; border-radius: 999px; background: #3530E8; color: #fff; font-weight: 600; font-size: 1rem; text-decoration: none; }
+    .retry:focus-visible { outline: 3px solid #9A97FF; outline-offset: 3px; }
   </style>
 </head>
 <body>
@@ -19,7 +20,7 @@
     <img src="/icons/icon-192.png" alt="" />
     <h1>You’re offline</h1>
     <p>Vellum Studio needs a connection to open and save your designs. Check your internet, then try again.</p>
-    <button type="button" onclick="location.reload()">Try again</button>
+    <a class="retry" href="/">Try again</a>
   </main>
 </body>
 </html>

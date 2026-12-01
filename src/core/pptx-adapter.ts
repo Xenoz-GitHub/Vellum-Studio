@@ -40,7 +40,20 @@ function stripHash(color?: string): string {
   return '191B1F';
 }
 
-function rasterizeSvgToPngDataUri(svg: string, targetPxWidth: number): string {
+/**
+ * Drops every link that isn't an in-document reference or an inline data URI, so
+ * design data can never make the server read local files (or fetch URLs) while
+ * rasterizing.
+ */
+export function stripExternalSvgRefs(svg: string): string {
+  return svg.replace(/\s(?:xlink:)?href\s*=\s*("([^"]*)"|'([^']*)')/gi, (match, _q, dq, sq) => {
+    const value = String(dq ?? sq ?? '').trim();
+    return value.startsWith('#') || /^data:image\//i.test(value) ? match : '';
+  });
+}
+
+function rasterizeSvgToPngDataUri(rawSvg: string, targetPxWidth: number): string {
+  const svg = stripExternalSvgRefs(rawSvg);
   const fitWidth = Math.max(64, Math.min(2400, Math.round(targetPxWidth)));
   const resvg = new Resvg(svg, {
     fitTo: { mode: 'width', value: fitWidth },

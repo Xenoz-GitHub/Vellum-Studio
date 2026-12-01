@@ -1,6 +1,6 @@
 /* Vellum Studio service worker: makes the app installable and keeps a minimal
    offline fallback. API requests are never cached. */
-const CACHE = 'vellum-shell-v1';
+const CACHE = 'vellum-shell-v2';
 const OFFLINE_URL = '/offline.html';
 const PRECACHE = [OFFLINE_URL, '/icons/icon-192.png', '/icons/icon-512.png', '/favicon.svg'];
 

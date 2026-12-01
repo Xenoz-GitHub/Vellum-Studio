@@ -15,6 +15,7 @@ import {
   normalizeAngleDeg,
 } from '../../core/crop-utils';
 import { ICON_CATALOG, renderIconSvgString, renderShapeSvgString } from '../../core/svg-cutout-renderer';
+import { SafeSvg } from './SafeSvg';
 import { getRansomTileStyle } from '../../core/text-effects';
 import { CustomComponentView } from './CustomComponentView';
 
@@ -1372,15 +1373,13 @@ export function SlideCanvas({
                         }}
                       />
                     ) : (
-                      <div
+                      <SafeSvg
                         className="w-full h-full [&>svg]:w-full [&>svg]:h-full [&>svg]:overflow-visible"
                         style={{
                           filter: el.blur ? `blur(${el.blur}px)` : undefined,
                           mixBlendMode: el.blendMode && el.blendMode !== 'normal' ? el.blendMode : undefined,
                         }}
-                        dangerouslySetInnerHTML={{
-                          __html: renderShapeSvgString(el, `sh-${el.id.replace(/[^a-zA-Z0-9_-]/g, '')}`),
-                        }}
+                        markup={renderShapeSvgString(el, `sh-${el.id.replace(/[^a-zA-Z0-9_-]/g, '')}`)}
                       />
                     ))}
 
@@ -1405,17 +1404,15 @@ export function SlideCanvas({
                       );
                       if (catalogIcon) {
                         return (
-                          <div
+                          <SafeSvg
                             className="w-full h-full flex items-center justify-center [&>svg]:w-[82%] [&>svg]:h-[82%] [&>svg]:overflow-visible"
-                            dangerouslySetInnerHTML={{
-                              __html: renderIconSvgString(
-                                el.iconName,
-                                el.color,
-                                el.strokeWidth,
-                                el.colorMode ?? 'brand',
-                                el.id
-                              ),
-                            }}
+                            markup={renderIconSvgString(
+                              el.iconName,
+                              el.color,
+                              el.strokeWidth,
+                              el.colorMode ?? 'brand',
+                              el.id
+                            )}
                           />
                         );
                       }

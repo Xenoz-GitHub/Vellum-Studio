@@ -330,7 +330,7 @@ app.post('/api/credits/daily', requireAuthOrDemo, handleClaimDailyBonus);
 ### Environment Variables:
 ```env
 # Database (Neon)
-DATABASE_URL=postgresql://neondb_owner:npg_XqcIN7fL3dxA@ep-solitary-butterfly-bdmhkkvn-pooler.c-8.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+DATABASE_URL=postgresql://<user>:<password>@<your-neon-host>/neondb?sslmode=require
 
 # Auth (Neon)
 NEON_AUTH_URL=https://ep-solitary-butterfly-bdmhkkvn.neonauth.c-8.us-east-2.aws.neon.tech/neondb/auth

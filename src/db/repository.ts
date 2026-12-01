@@ -269,6 +269,8 @@ export async function getDbUserByUid(uid: string) {
 export async function getOrCreateDbUser(params: {
   uid: string;
   email: string;
+  /** Whether the identity provider has verified this email address. */
+  emailVerified?: boolean;
   displayName: string;
   avatarUrl?: string;
   forceRole?: 'user' | 'admin';
@@ -280,22 +282,16 @@ export async function getOrCreateDbUser(params: {
       return existing;
     }
 
+    // Admin rights come only from ADMIN_EMAILS, and only for provider-verified emails.
+    // (There is deliberately no "first user becomes admin" rule.)
     let role: 'user' | 'admin' = params.forceRole || 'user';
-    if (!params.forceRole && params.uid !== 'demo-workspace-user') {
+    if (!params.forceRole && params.emailVerified === true && !params.uid.startsWith('guest-')) {
       const adminList = (process.env.ADMIN_EMAILS || '')
         .split(',')
         .map((s) => s.trim().toLowerCase())
         .filter(Boolean);
       if (adminList.includes(params.email.toLowerCase())) {
         role = 'admin';
-      } else {
-        const [{ count }] = await db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(users)
-          .where(eq(users.role, 'admin'));
-        if (count === 0) {
-          role = 'admin';
-        }
       }
     }
 
@@ -574,6 +570,4 @@ export async function logAdminAudit(params: {
   }
 }
 
-export function hashSharePassword(password: string): string {
-  return crypto.createHash('sha256').update(password).digest('hex');
-}
+export { hashSharePassword, verifySharePassword } from '../server/auth.ts';

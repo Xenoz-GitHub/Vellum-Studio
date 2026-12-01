@@ -17,6 +17,7 @@ export function ShareViewPage({ token }: { token: string }) {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [unlock, setUnlock] = useState<string | null>(null);
 
   useEffect(() => {
     setLoading(true);
@@ -44,6 +45,7 @@ export function ShareViewPage({ token }: { token: string }) {
       });
       setRequiresPassword(false);
       setPermission(res.permission);
+      setUnlock(typeof res.unlock === 'string' ? res.unlock : null);
       setDoc(res.presentation.document);
     } catch (err: any) {
       setError(err.message || 'Invalid password.');
@@ -57,6 +59,7 @@ export function ShareViewPage({ token }: { token: string }) {
     try {
       await apiFetch(`/api/share/${token}/document`, {
         method: 'PUT',
+        headers: unlock ? { 'x-share-unlock': unlock } : undefined,
         body: JSON.stringify({ document: doc }),
       });
       setNotice('Collaborative changes saved.');

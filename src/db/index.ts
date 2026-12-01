@@ -11,9 +11,12 @@ export const createPool = () => {
     const connectionString = process.env.DATABASE_URL || 
       `postgresql://${process.env.SQL_USER}:${process.env.SQL_PASSWORD}@${process.env.SQL_HOST}/${process.env.SQL_DB_NAME}`;
     
+    // TLS certificates are verified by default. Only set DB_SSL_REJECT_UNAUTHORIZED=false
+    // for a database that uses a self-signed certificate on a trusted private network.
+    const verifyTls = process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false';
     global._postgresPool = new Pool({
       connectionString,
-      ssl: process.env.DATABASE_URL ? { rejectUnauthorized: false } : undefined,
+      ssl: process.env.DATABASE_URL ? { rejectUnauthorized: verifyTls } : undefined,
       max: 10,
       connectionTimeoutMillis: 15000,
     });

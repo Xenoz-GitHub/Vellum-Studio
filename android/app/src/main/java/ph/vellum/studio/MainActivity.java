@@ -26,9 +26,15 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * Vellum Studio for Android: a lightweight native shell around the Vellum Studio
@@ -42,9 +48,16 @@ public class MainActivity extends Activity {
     private static final String KEY_URL = "server_url";
     private static final String SETUP_URL = "file:///android_asset/setup.html";
 
+    /** File types the app will save to Downloads (never executables such as .apk). */
+    private static final Set<String> SAVABLE_EXTENSIONS = new HashSet<>(Arrays.asList(
+            "pptx", "pdf", "png", "jpg", "jpeg", "webp", "svg", "json", "txt", "zip"));
+    private static final long MAX_SAVE_BYTES = 80L * 1024 * 1024;
+
     private WebView webView;
     private ValueCallback<Uri[]> pendingFileCallback;
-    private String serverOrigin = "";
+    private volatile String serverOrigin = "";
+    /** URL of the page currently shown in the main frame (bridges check it). */
+    private volatile String currentPageUrl = "";
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -112,9 +125,24 @@ public class MainActivity extends Activity {
 
     private boolean isInternal(Uri uri) {
         if (uri == null) return false;
+        String url = uri.toString();
+        if (url.startsWith(SETUP_URL)) return true;
         String scheme = uri.getScheme();
-        if ("file".equals(scheme) || "blob".equals(scheme) || "data".equals(scheme) || "about".equals(scheme)) return true;
-        return !serverOrigin.isEmpty() && originOf(uri.toString()).equalsIgnoreCase(serverOrigin);
+        if ("blob".equals(scheme) || "about".equals(scheme)) return true;
+        return !serverOrigin.isEmpty() && originOf(url).equalsIgnoreCase(serverOrigin);
+    }
+
+    private boolean onSetupPage() {
+        return currentPageUrl.startsWith(SETUP_URL);
+    }
+
+    private boolean onAppPage() {
+        return !serverOrigin.isEmpty() && originOf(currentPageUrl).equalsIgnoreCase(serverOrigin);
+    }
+
+    private static String extensionOf(String fileName) {
+        int dot = fileName.lastIndexOf('.');
+        return dot < 0 ? "" : fileName.substring(dot + 1).toLowerCase(Locale.ROOT);
     }
 
     private void openExternally(Uri uri) {
@@ -131,10 +159,14 @@ public class MainActivity extends Activity {
         String fileName = URLUtil.guessFileName(url, contentDisposition, mimeType);
         if (url.startsWith("blob:")) {
             // Exports are generated in the page as blobs: read them back as base64.
-            String js = "(async function(){try{var r=await fetch('" + url.replace("'", "\\'") + "');"
+            // Every value is inserted as a JSON string literal, never as raw script.
+            String qUrl = JSONObject.quote(url);
+            String qMime = JSONObject.quote(mimeType == null ? "" : mimeType);
+            String qName = JSONObject.quote(fileName == null ? "" : fileName);
+            String js = "(async function(){try{var u=" + qUrl + ";var r=await fetch(u);"
                     + "var b=await r.blob();var fr=new FileReader();"
-                    + "fr.onloadend=function(){VellumDownloads.save(fr.result,b.type||'" + mimeType + "',"
-                    + "(document.querySelector('a[download][href=\"" + url.replace("'", "\\'") + "\"]')||{}).download||'" + fileName + "');};"
+                    + "var a=Array.prototype.find.call(document.querySelectorAll('a[download]'),function(x){return x.href===u;});"
+                    + "fr.onloadend=function(){VellumDownloads.save(fr.result,b.type||" + qMime + ",(a&&a.download)||" + qName + ");};"
                     + "fr.readAsDataURL(b);}catch(e){VellumDownloads.failed();}})();";
             webView.evaluateJavascript(js, null);
         } else if (url.startsWith("data:")) {
@@ -146,9 +178,16 @@ public class MainActivity extends Activity {
 
     private void saveDataUrl(String dataUrl, String mimeType, String fileName) {
         try {
+            if (dataUrl == null || !dataUrl.startsWith("data:")) throw new IllegalArgumentException("Not a data URL");
             int comma = dataUrl.indexOf(',');
+            if (comma < 0 || !dataUrl.substring(0, comma).endsWith(";base64")) throw new IllegalArgumentException("Not base64");
+            if ((long) (dataUrl.length() - comma) * 3 / 4 > MAX_SAVE_BYTES) throw new IllegalArgumentException("Too large");
+            String safeName = fileName == null || fileName.isEmpty() ? "vellum-export" : fileName.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
+            if (safeName.length() > 120) safeName = safeName.substring(safeName.length() - 120);
+            if (!SAVABLE_EXTENSIONS.contains(extensionOf(safeName))) {
+                throw new IllegalArgumentException("Blocked file type");
+            }
             byte[] bytes = Base64.decode(dataUrl.substring(comma + 1), Base64.DEFAULT);
-            String safeName = fileName == null || fileName.isEmpty() ? "vellum-export" : fileName.replaceAll("[\\\\/:*?\"<>|]", "_");
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
@@ -167,39 +206,51 @@ public class MainActivity extends Activity {
                     fos.write(bytes);
                 }
             }
-            runOnUiThread(() -> Toast.makeText(this, getString(R.string.saved_to_downloads, safeName), Toast.LENGTH_LONG).show());
+            final String savedName = safeName;
+            runOnUiThread(() -> Toast.makeText(this, getString(R.string.saved_to_downloads, savedName), Toast.LENGTH_LONG).show());
         } catch (Exception e) {
             runOnUiThread(() -> Toast.makeText(this, R.string.save_failed, Toast.LENGTH_LONG).show());
         }
     }
 
+    /** Only pages from the configured Vellum server may save files. */
     private class DownloadBridge {
         @JavascriptInterface
         public void save(String dataUrl, String mimeType, String fileName) {
+            if (!onAppPage()) return;
             saveDataUrl(dataUrl, mimeType, fileName);
         }
 
         @JavascriptInterface
         public void failed() {
+            if (!onAppPage()) return;
             runOnUiThread(() -> Toast.makeText(MainActivity.this, R.string.save_failed, Toast.LENGTH_LONG).show());
         }
     }
 
     // ---------------------------------------------------------------- first-run setup
 
+    /** Only the bundled setup screen may read or change the server address. */
     private class SetupBridge {
         @JavascriptInterface
         public String currentUrl() {
-            return configuredUrl();
+            return onSetupPage() ? configuredUrl() : "";
         }
 
         @JavascriptInterface
         public void saveUrl(String url) {
+            if (!onSetupPage()) return;
             String clean = url == null ? "" : url.trim();
             if (!clean.isEmpty() && !clean.startsWith("http://") && !clean.startsWith("https://")) {
                 clean = "https://" + clean;
             }
             while (clean.endsWith("/")) clean = clean.substring(0, clean.length() - 1);
+            Uri parsed = Uri.parse(clean);
+            if (!clean.isEmpty() && (parsed.getHost() == null || parsed.getHost().isEmpty()
+                    || parsed.getUserInfo() != null || originOf(clean).isEmpty())) {
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, R.string.save_failed, Toast.LENGTH_SHORT).show());
+                return;
+            }
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_URL, clean).apply();
             runOnUiThread(MainActivity.this::openStartPage);
         }
@@ -208,6 +259,19 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------- clients
 
     private class VellumWebViewClient extends WebViewClient {
+        @Override
+        public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+            currentPageUrl = url == null ? "" : url;
+            super.onPageStarted(view, url, favicon);
+        }
+
+        @Override
+        public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+            // Single-page-app navigation (pushState) on the same page.
+            currentPageUrl = url == null ? "" : url;
+            super.doUpdateVisitedHistory(view, url, isReload);
+        }
+
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             Uri uri = request.getUrl();

@@ -184,6 +184,9 @@ SITE_URL=https://your-domain
 
 # Admin Access (optional)
 ADMIN_EMAILS=admin@example.com
+
+# Signs guest workspaces (required in production; see .env.example)
+GUEST_TOKEN_SECRET=
 ```
 
 ## Troubleshooting
@@ -200,7 +203,7 @@ ADMIN_EMAILS=admin@example.com
 ### Still Having Issues?
 
 1. Check [STARTUP_GUIDE.md](./STARTUP_GUIDE.md) for detailed troubleshooting
-2. Verify Firebase OAuth is configured correctly
+2. Verify NEON_AUTH_URL points at your Neon Auth endpoint
 3. Ensure `.env.local` exists with DATABASE_URL
 4. Try clearing browser cache
 
@@ -240,33 +243,48 @@ ADMIN_EMAILS=admin@example.com
 
 ## 🔐 Security
 
-- ✅ Neon Auth with JWT tokens
-- ✅ Google OAuth + Email/Password
-- ✅ Protected API endpoints
-- ✅ User role validation
-- ✅ XSS protection with React
-- ✅ HTTPS required in production
-- ✅ Automatic session refresh
-- ❌ Demo mode removed (security improvement)
+- Sign-in tokens are verified on the server: Neon Auth JWTs against the published
+  signing keys (signature, expiry, issuer), and session tokens with Neon Auth itself.
+- Admin rights come only from `ADMIN_EMAILS`, and only for provider-verified emails.
+- Guests get their own private workspace (a server-signed token per browser), so
+  guests never see each other's work.
+- Design SVGs are rendered through an allowlist sanitizer; color and path values are
+  validated on the server before designs are saved.
+- Uploads are limited to known file types (images are checked by content), served
+  with a sandboxing Content-Security-Policy, and non-images download instead of opening.
+- Share links: salted password hashes, expiry and revocation enforced on every
+  request, password-protected edit links require the password before saving, and
+  visitors only receive the design itself.
+- Production responses send a Content-Security-Policy, HSTS (over HTTPS),
+  `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy` and `Permissions-Policy`.
+- Per-IP rate limits on the API, password checks, generation and uploads.
+- Database TLS certificates are verified. `npm audit` reports 0 vulnerabilities.
+- `npm test` includes security tests (forged/expired tokens, injected design data,
+  SVG sanitizing, guest tokens and share links).
 
 ## 🚢 Deployment
 
 ### Before Deploying
 
-1. ✅ Verify Neon Auth URL is configured
-2. ✅ Set environment variables on hosting platform
-3. ✅ Run production build: `npm run build`
-4. ✅ Test authentication flow
-5. ✅ Verify database connection
+1. Set the environment variables below on your hosting platform (see `.env.example`).
+2. Build the web app: `npm run build`
+3. Start the server in production mode: `npm start` (runs `node server.ts --production`,
+   Node 22.18 or newer).
+4. Put it behind HTTPS (a load balancer or reverse proxy) and set `TRUST_PROXY=1`.
+5. Check sign-in, a guest workspace, an upload and a PPTX export on the live site.
 
 ### Environment Variables for Production
 
 Set these on your hosting platform:
 - `DATABASE_URL` - Neon Postgres connection string
 - `NEON_AUTH_URL` - Your Neon Auth endpoint
-- `VITE_NEON_AUTH_URL` - Same as NEON_AUTH_URL (for frontend)
+- `VITE_NEON_AUTH_URL` - Same as NEON_AUTH_URL (for the frontend build)
+- `GUEST_TOKEN_SECRET` - Long random value; signs guest workspaces and share-link unlocks
+- `SITE_URL` - Public URL, e.g. `https://vellum.example.com`
+- `TRUST_PROXY` - Number of proxy hops in front of the server, usually `1`
 - `GEMINI_API_KEY` - Optional, for AI features
 - `ADMIN_EMAILS` - Optional, comma-separated
+- `FRAME_ANCESTORS` - Optional, extra https origins allowed to embed the app
 
 ## 📝 License
 

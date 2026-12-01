@@ -9,7 +9,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import multer from 'multer';
-import { createServer as createViteServer } from 'vite';
 import { desc, eq, and } from 'drizzle-orm';
 
 import { db } from './src/db/index.ts';
@@ -48,8 +47,18 @@ import {
 } from './src/middleware/neon-auth.ts';
 import {
   ALLOWED_MIME_TYPES,
+  UploadRejectedError,
   storeAndProcessUploadedFile,
 } from './src/services/file-processor.ts';
+import { securityHeaders, rateLimit } from './src/server/security.ts';
+import {
+  issueGuestToken,
+  issueShareUnlock,
+  neonAuthBaseUrl,
+  verifySharePassword,
+  verifyShareUnlock,
+} from './src/server/auth.ts';
+import { sanitizeDocumentData } from './src/server/document-guard.ts';
 import { generatePresentationOutlineWithAi, renderDocumentFromApprovedOutline } from './src/services/ai-service.ts';
 import {
   SMART_ENGINE_ID,
@@ -72,42 +81,109 @@ import { exportPresentationToPptxBuffer } from './src/core/pptx-adapter.ts';
 import { DESIGN_TOKEN_PRESETS } from './src/core/seed-data.ts';
 import { z } from 'zod';
 
-const PORT = 3000;
+const IS_PRODUCTION = process.env.NODE_ENV === 'production' || process.argv.includes('--production');
+if (IS_PRODUCTION) process.env.NODE_ENV = 'production';
+const PORT = Number(process.env.PORT) || 3000;
 const app = express();
-app.use(express.json({ limit: '15mb' }));
+app.disable('x-powered-by');
+
+// Behind a reverse proxy / load balancer, set TRUST_PROXY to the number of proxy
+// hops (e.g. 1) so client IPs (rate limits) and HTTPS detection (HSTS) are correct.
+const trustProxy = process.env.TRUST_PROXY?.trim();
+if (trustProxy) {
+  app.set('trust proxy', /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy === 'true' ? 1 : trustProxy);
+}
+
+app.use(
+  securityHeaders({
+    isProduction: IS_PRODUCTION,
+    connectOrigins: [neonAuthBaseUrl()],
+    frameAncestors: (process.env.FRAME_ANCESTORS || '').split(/[\s,]+/).filter((o) => /^https:\/\/[^\s;]+$/.test(o)),
+  })
+);
+
+// Only routes that carry whole design documents accept large JSON bodies.
+const largeJson = express.json({ limit: '15mb' });
+const smallJson = express.json({ limit: '256kb' });
+const LARGE_BODY_ROUTES = [/^\/api\/presentations(\/|$)/, /^\/api\/share\/[^/]+\/document$/, /^\/api\/admin\//, /^\/api\/ai\/compose$/];
+app.use((req, res, next) => (LARGE_BODY_ROUTES.some((r) => r.test(req.path)) ? largeJson : smallJson)(req, res, next));
+
+// Rate limits (per client IP, per server instance).
+app.use('/api', rateLimit({ windowMs: 60_000, max: 300 }));
+const guestSessionLimiter = rateLimit({ windowMs: 60 * 60_000, max: 60, message: 'Too many new guest sessions from this network. Try again later.' });
+const shareVerifyLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  max: 10,
+  key: (req) => `${req.ip}|${req.params.token}`,
+  message: 'Too many password attempts. Wait 15 minutes and try again.',
+});
+const previewLimiter = rateLimit({ windowMs: 60_000, max: 40 });
+const generateLimiter = rateLimit({ windowMs: 60_000, max: 20, message: 'You are generating very quickly. Wait a minute and try again.' });
+const uploadLimiter = rateLimit({ windowMs: 10 * 60_000, max: 30, message: 'Too many uploads. Wait a few minutes and try again.' });
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 20 * 1024 * 1024 },
+  limits: { fileSize: 20 * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, cb) => {
     if (ALLOWED_MIME_TYPES.has(file.mimetype)) {
       cb(null, true);
     } else {
-      cb(new Error(`Unsupported file MIME type: ${file.mimetype}`));
+      cb(new UploadRejectedError('This file type is not supported. Upload a PDF, PPTX, DOCX, image, text or font file.'));
     }
   },
 });
 
+const BUNDLED_ASSETS_DIR = path.resolve(process.cwd(), 'src', 'assets');
+const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
+const RASTER_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+
+function isInsideDir(dir: string, target: string): boolean {
+  const rel = path.relative(dir, target);
+  return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function sniffImageMime(buf: Buffer): string | null {
+  if (buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf.length > 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+  if (buf.length > 6 && /^GIF8[79]a$/.test(buf.toString('ascii', 0, 6))) return 'image/gif';
+  return null;
+}
+
+/**
+ * Loads an image referenced by a design (for PPTX export). Only raster images
+ * inside the bundled assets folder or the uploads folder can ever be read.
+ */
 async function resolveLocalImageAsset(src: string): Promise<{ base64: string; mime: string } | null> {
   try {
-    if (src.startsWith('/src/assets/')) {
-      const target = path.resolve(process.cwd(), src.slice(1));
-      const buf = await fs.readFile(target);
-      const ext = path.extname(target).toLowerCase();
-      return { base64: buf.toString('base64'), mime: ext === '.png' ? 'image/png' : 'image/jpeg' };
+    const clean = decodeURIComponent(String(src).split(/[?#]/)[0]);
+    let target: string;
+    if (clean.startsWith('/src/assets/')) {
+      target = path.resolve(BUNDLED_ASSETS_DIR, clean.slice('/src/assets/'.length));
+      if (!isInsideDir(BUNDLED_ASSETS_DIR, target)) return null;
+    } else if (clean.startsWith('/api/assets/file/')) {
+      target = path.join(UPLOADS_DIR, path.basename(clean));
+    } else {
+      return null;
     }
-    if (src.startsWith('/api/assets/file/')) {
-      const safeName = path.basename(src);
-      const target = path.resolve(process.cwd(), 'uploads', safeName);
-      const buf = await fs.readFile(target);
-      const ext = path.extname(target).toLowerCase();
-      const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
-      return { base64: buf.toString('base64'), mime };
-    }
+    if (!RASTER_EXTENSIONS.has(path.extname(target).toLowerCase())) return null;
+    const buf = await fs.readFile(target);
+    const mime = sniffImageMime(buf);
+    if (!mime) return null;
+    return { base64: buf.toString('base64'), mime };
   } catch {
     return null;
   }
-  return null;
+}
+
+/** Fields of a share link that are safe to return to its owner. */
+function publicShareLink(link: typeof shareLinks.$inferSelect) {
+  const { passwordHash, ...rest } = link;
+  return { ...rest, hasPassword: Boolean(passwordHash) };
+}
+
+function parseDocument(input: unknown) {
+  return PresentationDocumentSchema.safeParse(sanitizeDocumentData(input));
 }
 
 // Health check
@@ -209,53 +285,80 @@ app.get('/api/catalog/fonts', async (_req, res) => {
   }
 });
 
+const ASSET_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.pdf': 'application/pdf',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+};
+// Served inline (for <img>/@font-face); everything else is a download.
+const INLINE_ASSET_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.woff2', '.ttf', '.otf']);
+
 app.get('/api/assets/file/:filename', async (req, res) => {
+  const safeName = path.basename(String(req.params.filename));
+  if (!/^[A-Za-z0-9._-]{1,120}$/.test(safeName)) {
+    return res.status(404).json({ error: 'Asset not found.' });
+  }
   try {
-    const safeName = path.basename(req.params.filename);
-    const fullPath = path.resolve(process.cwd(), 'uploads', safeName);
-    const data = await fs.readFile(fullPath);
+    const data = await fs.readFile(path.join(UPLOADS_DIR, safeName));
     const ext = path.extname(safeName).toLowerCase();
-    const mimeMap: Record<string, string> = {
-      '.png': 'image/png',
-      '.jpg': 'image/jpeg',
-      '.jpeg': 'image/jpeg',
-      '.webp': 'image/webp',
-      '.svg': 'image/svg+xml',
-      '.pdf': 'application/pdf',
-      '.woff2': 'font/woff2',
-      '.ttf': 'font/ttf',
-      '.otf': 'font/otf',
-    };
-    res.setHeader('Content-Type', mimeMap[ext] || 'application/octet-stream');
+    res.setHeader('Content-Type', ASSET_MIME[ext] || 'application/octet-stream');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    // Even if a user-supplied file is opened directly, it can never run scripts on this origin.
+    res.setHeader('Content-Security-Policy', "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox");
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    if (!INLINE_ASSET_EXTENSIONS.has(ext)) {
+      res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+    }
     res.send(data);
   } catch {
     res.status(404).json({ error: 'Asset not found.' });
   }
 });
 
+// Guest workspaces: each visitor gets their own signed, private workspace id.
+app.post('/api/guest/session', guestSessionLimiter, (_req, res) => {
+  const { token } = issueGuestToken();
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(201).json({ token });
+});
+
 // Public Share Link routes
+type ShareLinkRow = typeof shareLinks.$inferSelect;
+
+async function findActiveShareLink(token: string): Promise<{ link: ShareLinkRow } | { status: number; error: string }> {
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(token)) {
+    return { status: 404, error: 'Share link not found or revoked.' };
+  }
+  const rows = await db.select().from(shareLinks).where(eq(shareLinks.token, token)).limit(1);
+  const link = rows[0];
+  if (!link || link.revokedAt) return { status: 404, error: 'Share link not found or revoked.' };
+  if (link.expiresAt && new Date(link.expiresAt) < new Date()) {
+    return { status: 410, error: 'This share link has expired.' };
+  }
+  return { link };
+}
+
+/** Only what a share-link visitor needs to see — never owner data. */
+function sharedPresentationView(deck: NonNullable<Awaited<ReturnType<typeof getPresentationById>>>) {
+  return { id: deck.id, title: deck.title, document: deck.document, updatedAt: deck.updatedAt };
+}
+
 app.get('/api/share/:token', async (req, res) => {
   try {
     await ensureSeeded();
-    const rows = await db
-      .select()
-      .from(shareLinks)
-      .where(eq(shareLinks.token, req.params.token))
-      .limit(1);
-    const link = rows[0];
-    if (!link || link.revokedAt) {
-      return res.status(404).json({ error: 'Share link not found or revoked.' });
-    }
-    if (link.expiresAt && new Date(link.expiresAt) < new Date()) {
-      return res.status(410).json({ error: 'This share link has expired.' });
-    }
+    const found = await findActiveShareLink(req.params.token);
+    if (!('link' in found)) return res.status(found.status).json({ error: found.error });
+    const { link } = found;
+    res.setHeader('Cache-Control', 'no-store');
     if (link.passwordHash) {
-      return res.json({
-        requiresPassword: true,
-        permission: link.permission,
-        token: link.token,
-      });
+      return res.json({ requiresPassword: true, permission: link.permission, token: link.token });
     }
 
     const deck = await getPresentationById(link.presentationId);
@@ -271,7 +374,7 @@ app.get('/api/share/:token', async (req, res) => {
     return res.json({
       requiresPassword: false,
       permission: link.permission,
-      presentation: deck,
+      presentation: sharedPresentationView(deck),
     });
   } catch (error) {
     console.error('GET /api/share/:token error:', error);
@@ -279,19 +382,13 @@ app.get('/api/share/:token', async (req, res) => {
   }
 });
 
-app.post('/api/share/:token/verify', async (req, res) => {
+app.post('/api/share/:token/verify', shareVerifyLimiter, async (req, res) => {
   try {
-    const password = String(req.body?.password || '');
-    const rows = await db
-      .select()
-      .from(shareLinks)
-      .where(eq(shareLinks.token, req.params.token))
-      .limit(1);
-    const link = rows[0];
-    if (!link || link.revokedAt) {
-      return res.status(404).json({ error: 'Share link unavailable.' });
-    }
-    if (link.passwordHash && hashSharePassword(password) !== link.passwordHash) {
+    const found = await findActiveShareLink(req.params.token);
+    if (!('link' in found)) return res.status(found.status).json({ error: found.error });
+    const { link } = found;
+    const password = typeof req.body?.password === 'string' ? req.body.password.slice(0, 256) : '';
+    if (link.passwordHash && !verifySharePassword(password, link.passwordHash)) {
       return res.status(403).json({ error: 'Incorrect password.' });
     }
     const deck = await getPresentationById(link.presentationId);
@@ -302,7 +399,13 @@ app.post('/api/share/:token/verify', async (req, res) => {
       .update(shareLinks)
       .set({ accessCount: link.accessCount + 1 })
       .where(eq(shareLinks.id, link.id));
-    return res.json({ permission: link.permission, presentation: deck });
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      permission: link.permission,
+      presentation: sharedPresentationView(deck),
+      // Proof of the password for saving edits, so the password isn't resent on every save.
+      unlock: link.passwordHash ? issueShareUnlock(link.token) : undefined,
+    });
   } catch (error) {
     console.error('POST /api/share/:token/verify error:', error);
     res.status(500).json({ error: 'Failed to verify share link.' });
@@ -311,29 +414,26 @@ app.post('/api/share/:token/verify', async (req, res) => {
 
 app.put('/api/share/:token/document', async (req, res) => {
   try {
-    const rows = await db
-      .select()
-      .from(shareLinks)
-      .where(eq(shareLinks.token, req.params.token))
-      .limit(1);
-    const link = rows[0];
-    if (!link || link.revokedAt || link.permission !== 'edit') {
+    const found = await findActiveShareLink(req.params.token);
+    if (!('link' in found)) return res.status(found.status).json({ error: found.error });
+    const { link } = found;
+    if (link.permission !== 'edit') {
       return res.status(403).json({ error: 'This share link does not grant edit permissions.' });
     }
-    if (link.expiresAt && new Date(link.expiresAt) < new Date()) {
-      return res.status(410).json({ error: 'Share link expired.' });
+    if (link.passwordHash && !verifyShareUnlock(link.token, req.get('x-share-unlock'))) {
+      return res.status(401).json({ error: 'Enter the share password again to save your changes.' });
     }
-    const parsedDoc = PresentationDocumentSchema.safeParse(req.body?.document);
+    const parsedDoc = parseDocument(req.body?.document);
     if (!parsedDoc.success) {
       return res.status(400).json({ error: 'Invalid presentation document format.' });
     }
     const updated = await savePresentationDocument({
       id: link.presentationId,
-      actorUid: `shared:${link.token}`,
+      actorUid: `shared:${link.id}`,
       document: parsedDoc.data,
       title: parsedDoc.data.title,
     });
-    res.json(updated);
+    res.json({ ok: true, updatedAt: updated?.updatedAt });
   } catch (error) {
     console.error('PUT /api/share/:token/document error:', error);
     res.status(500).json({ error: 'Failed to save shared edit.' });
@@ -416,14 +516,15 @@ app.post('/api/presentations', requireAuthOrDemo, async (req: AuthRequest, res) 
 
     if (templateId) {
       const tplRows = await db.select().from(templates).where(eq(templates.id, String(templateId))).limit(1);
-      if (!tplRows[0]) {
+      // Draft/archived templates are only visible to administrators.
+      if (!tplRows[0] || (tplRows[0].status !== 'published' && req.authUser!.role !== 'admin')) {
         return res.status(404).json({ error: 'Template not found.' });
       }
       docToUse = structuredClone(tplRows[0].document) as any;
       docToUse.title = title || tplRows[0].name;
       thumb = tplRows[0].thumbnailUrl || '';
     } else if (customDoc) {
-      const parsed = PresentationDocumentSchema.safeParse(customDoc);
+      const parsed = parseDocument(customDoc);
       if (!parsed.success) {
         return res.status(400).json({ error: 'Invalid presentation document payload.' });
       }
@@ -585,7 +686,7 @@ app.get('/api/presentations/:id', requireAuthOrDemo, async (req: AuthRequest, re
       .where(eq(shareLinks.presentationId, deck.id))
       .orderBy(desc(shareLinks.createdAt));
 
-    res.json({ presentation: deck, versions, shareLinks: links });
+    res.json({ presentation: deck, versions, shareLinks: links.map(publicShareLink) });
   } catch (error) {
     console.error('GET /api/presentations/:id error:', error);
     res.status(500).json({ error: 'Failed to load presentation.' });
@@ -602,7 +703,7 @@ app.put('/api/presentations/:id', requireAuthOrDemo, async (req: AuthRequest, re
 
     let validatedDoc;
     if (document) {
-      const parsed = PresentationDocumentSchema.safeParse(document);
+      const parsed = parseDocument(document);
       if (!parsed.success) {
         return res.status(400).json({ error: 'Document validation failed.', issues: parsed.error.issues });
       }
@@ -702,8 +803,8 @@ app.post('/api/presentations/:id/share', requireAuthOrDemo, async (req: AuthRequ
       return res.status(404).json({ error: 'Presentation not found.' });
     }
     const permission = req.body?.permission === 'edit' ? 'edit' : 'view';
-    const password = req.body?.password ? String(req.body.password) : '';
-    const expiresInDays = Number(req.body?.expiresInDays || 0);
+    const password = typeof req.body?.password === 'string' ? req.body.password.slice(0, 256) : '';
+    const expiresInDays = Math.min(3650, Math.max(0, Number(req.body?.expiresInDays) || 0));
 
     const token = crypto.randomBytes(12).toString('base64url');
     const expiresAt = expiresInDays > 0 ? new Date(Date.now() + expiresInDays * 86400000) : null;
@@ -721,7 +822,7 @@ app.post('/api/presentations/:id/share', requireAuthOrDemo, async (req: AuthRequ
       })
       .returning();
 
-    res.status(201).json(inserted[0]);
+    res.status(201).json(publicShareLink(inserted[0]));
   } catch (error) {
     console.error('Share create error:', error);
     res.status(500).json({ error: 'Failed to create share link.' });
@@ -748,7 +849,11 @@ app.post('/api/presentations/:id/export/pptx', requireAuthOrDemo, async (req: Au
     if (!deck || deck.ownerUid !== req.authUser!.uid) {
       return res.status(404).json({ error: 'Presentation not found.' });
     }
-    const parsed = PresentationDocumentSchema.parse(req.body?.document || deck.document);
+    const parsedResult = parseDocument(req.body?.document || deck.document);
+    if (!parsedResult.success) {
+      return res.status(400).json({ error: 'Invalid presentation document.' });
+    }
+    const parsed = parsedResult.data;
     const buffer = await exportPresentationToPptxBuffer(parsed, resolveLocalImageAsset);
 
     await recordUserActivity(
@@ -775,7 +880,7 @@ app.post('/api/presentations/:id/export/pptx', requireAuthOrDemo, async (req: Au
 // Quality evaluation & auto-repair
 app.post('/api/presentations/:id/quality', requireAuthOrDemo, async (req: AuthRequest, res) => {
   try {
-    const parsed = PresentationDocumentSchema.safeParse(req.body?.document);
+    const parsed = parseDocument(req.body?.document);
     if (!parsed.success) {
       return res.status(400).json({ error: 'Invalid document payload.' });
     }
@@ -790,7 +895,7 @@ app.post('/api/presentations/:id/quality', requireAuthOrDemo, async (req: AuthRe
 });
 
 // File upload & extraction (PDF, PPTX, DOCX, PNG/JPG/WebP/SVG, Fonts)
-app.post('/api/uploads', requireAuthOrDemo, upload.single('file'), async (req: AuthRequest, res) => {
+app.post('/api/uploads', uploadLimiter, requireAuthOrDemo, upload.single('file'), async (req: AuthRequest, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ error: 'No file provided.' });
@@ -817,15 +922,19 @@ app.post('/api/uploads', requireAuthOrDemo, upload.single('file'), async (req: A
       })
       .returning();
 
+    const { storagePath: _storagePath, ...asset } = inserted[0];
     res.status(201).json({
-      asset: inserted[0],
+      asset: { ...asset, publicUrl: processed.publicUrl },
       publicUrl: processed.publicUrl,
       importedDocument: processed.importedDocument,
       importReport: processed.importReport,
     });
   } catch (error: any) {
+    if (error instanceof UploadRejectedError) {
+      return res.status(400).json({ error: error.message });
+    }
     console.error('Upload error:', error);
-    res.status(400).json({ error: error.message || 'File upload failed.' });
+    res.status(400).json({ error: 'This file could not be processed. Check that it is not damaged and try again.' });
   }
 });
 
@@ -838,9 +947,9 @@ app.get('/api/uploads', requireAuthOrDemo, async (req: AuthRequest, res) => {
       .orderBy(desc(uploadedAssets.createdAt))
       .limit(40);
     res.json(
-      rows.map((r) => ({
+      rows.map(({ storagePath, ...r }) => ({
         ...r,
-        publicUrl: `/api/assets/file/${path.basename(r.storagePath)}`,
+        publicUrl: `/api/assets/file/${path.basename(storagePath)}`,
       }))
     );
   } catch (error) {
@@ -896,7 +1005,7 @@ const GenerateRequestSchema = z.object({
 });
 
 // Generate any design (deck, pubmat, poster, certificate, …) with the offline smart engine.
-app.post('/api/generate', requireAuthOrDemo, async (req: AuthRequest, res) => {
+app.post('/api/generate', generateLimiter, requireAuthOrDemo, async (req: AuthRequest, res) => {
   const start = Date.now();
   const parsed = GenerateRequestSchema.safeParse(req.body || {});
   if (!parsed.success) {
@@ -958,12 +1067,12 @@ app.post('/api/generate', requireAuthOrDemo, async (req: AuthRequest, res) => {
     });
   } catch (error: any) {
     console.error('Smart generation error:', error);
-    res.status(500).json({ error: error?.message || 'Generation failed.' });
+    res.status(500).json({ error: 'Generation failed. Please try again.' });
   }
 });
 
 // Instant preview without saving (used by the generator studio to show variations).
-app.post('/api/generate/preview', async (req, res) => {
+app.post('/api/generate/preview', previewLimiter, async (req, res) => {
   const parsed = GenerateRequestSchema.safeParse(req.body || {});
   if (!parsed.success) {
     return res.status(400).json({ error: 'Please describe what you want to create (at least 3 characters).' });
@@ -992,7 +1101,7 @@ app.post('/api/generate/preview', async (req, res) => {
 // ==================== OUTLINE → COMPOSE PIPELINE ====================
 
 // Multi-stage AI Pipeline: Stage 1-4 Outline Synthesis
-app.post('/api/ai/outline', requireAuthOrDemo, async (req: AuthRequest, res) => {
+app.post('/api/ai/outline', generateLimiter, requireAuthOrDemo, async (req: AuthRequest, res) => {
   const start = Date.now();
   const {
     prompt,
@@ -1113,13 +1222,13 @@ app.post('/api/ai/outline', requireAuthOrDemo, async (req: AuthRequest, res) => 
       .catch(() => {});
 
     res.status(502).json({
-      error: error.message || 'Outline generation failed. Please try again.',
+      error: 'Outline generation failed. Please try again.',
     });
   }
 });
 
 // Multi-stage AI Pipeline: Stage 5-8 Compose & Persist Editable Deck
-app.post('/api/ai/compose', requireAuthOrDemo, async (req: AuthRequest, res) => {
+app.post('/api/ai/compose', generateLimiter, requireAuthOrDemo, async (req: AuthRequest, res) => {
   try {
     const schema = z.object({
       jobId: z.string().optional(),
@@ -1235,7 +1344,7 @@ app.post('/api/ai/compose', requireAuthOrDemo, async (req: AuthRequest, res) => 
           status: 'completed',
           qualityReport: qualityReport as any,
         })
-        .where(eq(generationJobs.id, parsed.data.jobId));
+        .where(and(eq(generationJobs.id, parsed.data.jobId), eq(generationJobs.ownerUid, req.authUser!.uid)));
     }
 
     await recordUserActivity(
@@ -1253,15 +1362,21 @@ app.post('/api/ai/compose', requireAuthOrDemo, async (req: AuthRequest, res) => 
   }
 });
 
+// Client-reported activity: only everyday editing actions (server-side actions such as
+// exports and generation are recorded by their own routes).
+const TRACKABLE_ACTIONS = new Set(['edit_slide', 'insert_component']);
+
 app.post('/api/activity/track', requireAuthOrDemo, async (req: AuthRequest, res) => {
   const action = String(req.body?.action || 'edit_slide');
-  const result = await recordUserActivity(
-    req.authUser!.uid,
-    action,
-    15,
-    req.body?.meta || {},
-    req.headers['x-client-date'] as string
-  );
+  if (!TRACKABLE_ACTIONS.has(action)) {
+    return res.status(400).json({ error: 'Unknown activity.' });
+  }
+  const rawMeta = req.body?.meta;
+  const meta =
+    rawMeta && typeof rawMeta === 'object' && !Array.isArray(rawMeta) && JSON.stringify(rawMeta).length <= 2000
+      ? (rawMeta as Record<string, unknown>)
+      : {};
+  const result = await recordUserActivity(req.authUser!.uid, action, 15, meta, req.headers['x-client-date'] as string);
   res.json({ ok: true, progress: result });
 });
 
@@ -1624,15 +1739,51 @@ app.all('/api/*', (_req, res) => {
   res.status(404).json({ error: 'Not found.' });
 });
 
+// Errors from body parsing, uploads and unexpected failures always come back as
+// short JSON messages — never stack traces.
+const jsonErrorHandler: express.ErrorRequestHandler = (err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (err instanceof UploadRejectedError) {
+    return res.status(400).json({ error: err.message });
+  }
+  if (err instanceof multer.MulterError) {
+    const message = err.code === 'LIMIT_FILE_SIZE' ? 'Files can be up to 20 MB.' : 'The upload could not be read.';
+    return res.status(400).json({ error: message });
+  }
+  const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 500 ? err.status : 500;
+  if (status === 413) return res.status(413).json({ error: 'That request is too large.' });
+  if (status >= 500) console.error(`Unhandled error on ${req.method} ${req.path}:`, err);
+  res.status(status).json({ error: status >= 500 ? 'Something went wrong. Please try again.' : 'The request could not be processed.' });
+};
+
 // Mount Vite in dev or serve dist/ in production
 async function startServer() {
-  if (process.env.NODE_ENV === 'production') {
+  if (IS_PRODUCTION) {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    // Hashed build assets can be cached forever; HTML and the service worker never.
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), { immutable: true, maxAge: '1y', index: false, fallthrough: false })
+    );
+    // Sample images referenced by the built-in templates and demo designs.
+    app.use(
+      '/src/assets/images',
+      express.static(path.join(BUNDLED_ASSETS_DIR, 'images'), { maxAge: '7d', index: false, fallthrough: false })
+    );
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (/\.(html|webmanifest)$|[\\/]sw\.js$/.test(filePath)) res.setHeader('Cache-Control', 'no-cache');
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -1640,8 +1791,10 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
+  app.use(jsonErrorHandler);
+
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Vellum Studio server listening on http://localhost:${PORT}`);
+    console.log(`Vellum Studio server listening on http://localhost:${PORT} (${IS_PRODUCTION ? 'production' : 'development'})`);
   });
 }
 

@@ -222,7 +222,7 @@ export function DashboardPage() {
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <div className="text-xs text-[var(--text-secondary)] font-mono-tabular mb-1">
-              {isDemo ? 'Demo Workspace (Sample Data)' : `${profile?.displayName}'s Studio`}
+              {isDemo ? 'Guest workspace (saved in this browser)' : `${profile?.displayName}'s Studio`}
             </div>
             <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight">
               Presentations & Briefs

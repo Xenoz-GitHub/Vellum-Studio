@@ -25,11 +25,43 @@ export const ALLOWED_MIME_TYPES = new Set([
   'application/octet-stream', // checked against extension
 ]);
 
+/** File extensions accepted for upload; anything else is rejected. */
+export const ALLOWED_UPLOAD_EXTENSIONS = new Set([
+  '.pdf', '.pptx', '.docx',
+  '.png', '.jpg', '.jpeg', '.webp', '.svg',
+  '.txt', '.md', '.csv', '.json',
+  '.woff2', '.ttf', '.otf',
+]);
+
+export class UploadRejectedError extends Error {}
+
+function looksLikeRasterImage(ext: string, buf: Buffer): boolean {
+  if (ext === '.png') return buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  if (ext === '.jpg' || ext === '.jpeg') return buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  if (ext === '.webp') return buf.length > 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP';
+  return true;
+}
+
+/**
+ * Defence in depth for uploaded SVGs (they are also served with a sandboxing CSP
+ * and only ever rendered through <img>, where scripts never run).
+ */
 export function sanitizeSvgContent(svgText: string): string {
-  return svgText
-    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
-    .replace(/\son\w+\s*=\s*(['"]).*?\1/gi, '')
-    .replace(/javascript:/gi, '');
+  let out = svgText;
+  let prev: string;
+  do {
+    prev = out;
+    out = out
+      .replace(/<!DOCTYPE[\s\S]*?>/gi, '')
+      .replace(/<!ENTITY[\s\S]*?>/gi, '')
+      .replace(/<(script|foreignObject|iframe|embed|object|handler|listener)\b[\s\S]*?<\/\1\s*>/gi, '')
+      .replace(/<(script|foreignObject|iframe|embed|object|handler|listener)\b[^>]*\/?>/gi, '')
+      .replace(/<(animate|set|animateTransform|animateMotion)\b[^>]*>/gi, '')
+      .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/\s(?:xlink:)?href\s*=\s*("\s*(?!#|data:image\/)[^"]*"|'\s*(?!#|data:image\/)[^']*')/gi, '')
+      .replace(/(java|vb)script\s*:/gi, '');
+  } while (out !== prev);
+  return out;
 }
 
 export async function ensureUploadDir(): Promise<void> {
@@ -76,14 +108,24 @@ export async function storeAndProcessUploadedFile(file: {
   importedDocument?: PresentationDocument;
   importReport?: PptxImportReport;
 }> {
+  const ext = path.extname(file.originalname).toLowerCase().replace(/[^a-z0-9.]/g, '');
+  if (!ALLOWED_UPLOAD_EXTENSIONS.has(ext)) {
+    throw new UploadRejectedError('This file type is not supported. Upload a PDF, PPTX, DOCX, image, text or font file.');
+  }
+  if (file.mimetype === 'image/svg+xml' && ext !== '.svg') {
+    throw new UploadRejectedError('The file extension does not match its contents.');
+  }
+  if (!looksLikeRasterImage(ext, file.buffer)) {
+    throw new UploadRejectedError('This image file appears to be damaged or is not really an image.');
+  }
+
   await ensureUploadDir();
   const id = `asset-${crypto.randomUUID().slice(0, 12)}`;
-  const ext = path.extname(file.originalname).toLowerCase().replace(/[^a-z0-9.]/g, '');
   const safeName = `${id}${ext}`;
   const fullPath = path.join(UPLOAD_DIR, safeName);
 
   let bufferToWrite = file.buffer;
-  if (ext === '.svg' || file.mimetype === 'image/svg+xml') {
+  if (ext === '.svg') {
     const clean = sanitizeSvgContent(file.buffer.toString('utf8'));
     bufferToWrite = Buffer.from(clean, 'utf8');
   }

@@ -29,7 +29,7 @@ npm install --legacy-peer-deps
 2. **Environment Setup**
 The `.env.local` file is already configured with Neon credentials:
 ```env
-DATABASE_URL=postgresql://neondb_owner:***@ep-solitary-butterfly-bdmhkkvn-pooler.c-8.us-east-2.aws.neon.tech/neondb?sslmode=require
+DATABASE_URL=postgresql://<user>:<password>@<your-neon-host>/neondb?sslmode=require
 NEON_AUTH_URL=https://ep-solitary-butterfly-bdmhkkvn.neonauth.c-8.us-east-2.aws.neon.tech/neondb/auth
 ```
 

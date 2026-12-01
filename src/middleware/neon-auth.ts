@@ -1,9 +1,13 @@
 import type { Request, Response, NextFunction } from 'express';
 import { getOrCreateDbUser, getDbUserByUid } from '../db/repository.ts';
+import { verifyAuthToken, verifyGuestToken } from '../server/auth.ts';
 
 /**
- * Neon Auth Middleware
- * Replaces Firebase authentication with Neon Auth
+ * Authentication middleware.
+ *
+ * Signed-in users send `Authorization: Bearer <token>`; the token is verified
+ * server-side (JWT signature via Neon Auth's JWKS, or session lookup).
+ * Guests send `x-guest-token`, an HMAC-signed id unique to each visitor.
  */
 
 export interface AuthContextUser {
@@ -19,59 +23,30 @@ export interface AuthRequest extends Request {
   authUser?: AuthContextUser;
 }
 
-export const DEMO_USER_UID = 'demo-workspace-user';
-
-// Simple JWT verification for Neon Auth tokens
-// In production, this should verify against Neon Auth's public key
-function verifyNeonAuthToken(token: string): { uid: string; email: string; name?: string } | null {
-  try {
-    // For now, using basic JWT decode
-    // TODO: Integrate with Neon Auth's verification endpoint
-    const parts = token.split('.');
-    if (parts.length !== 3) return null;
-    
-    const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString());
-    
-    if (!payload.sub || !payload.email) return null;
-    
-    return {
-      uid: payload.sub,
-      email: payload.email,
-      name: payload.name,
-    };
-  } catch {
-    return null;
-  }
-}
-
-export const requireAuthOrDemo = async (
-  req: AuthRequest,
-  res: Response,
-  next: NextFunction
-) => {
+export const requireAuthOrDemo = async (req: AuthRequest, res: Response, next: NextFunction) => {
   const authHeader = req.headers.authorization;
-  const demoHeader = req.headers['x-demo-workspace'];
+  const guestHeader = req.headers['x-guest-token'];
 
   if (authHeader && authHeader.startsWith('Bearer ')) {
     const token = authHeader.slice('Bearer '.length).trim();
-    
-    const decoded = verifyNeonAuthToken(token);
-    if (!decoded) {
-      return res.status(401).json({ error: 'Unauthorized: Invalid authentication token.' });
+    const identity = await verifyAuthToken(token);
+    if (!identity) {
+      return res.status(401).json({ error: 'Your session has expired. Please sign in again.' });
     }
-    
+
     try {
       const dbUser = await getOrCreateDbUser({
-        uid: decoded.uid,
-        email: decoded.email || 'user@vellum.studio',
-        displayName: decoded.name || decoded.email?.split('@')[0] || 'Creator',
+        uid: identity.uid,
+        email: identity.email || `${identity.uid}@users.vellum.local`,
+        emailVerified: identity.emailVerified,
+        displayName: identity.name || identity.email?.split('@')[0] || 'Creator',
         avatarUrl: '',
       });
-      
+
       if (dbUser.status === 'suspended') {
         return res.status(403).json({ error: 'Account is suspended. Contact an administrator.' });
       }
-      
+
       req.authUser = {
         uid: dbUser.uid,
         email: dbUser.email,
@@ -82,38 +57,47 @@ export const requireAuthOrDemo = async (
       };
       return next();
     } catch (error) {
-      console.error('Neon Auth verification error:', error);
-      return res.status(401).json({ error: 'Unauthorized: Authentication failed.' });
+      console.error('User sync error:', (error as Error).message);
+      return res.status(503).json({ error: 'Service temporarily unavailable. Please try again.' });
     }
   }
 
-  if (demoHeader === '1') {
-    const demoUser = await getOrCreateDbUser({
-      uid: DEMO_USER_UID,
-      email: 'studio-demo@vellum.local',
-      displayName: 'Studio Demo',
-      avatarUrl: '/src/assets/images/avatar_creative_director_1795323621597.jpg',
-      forceRole: 'user',
-    });
-    req.authUser = {
-      uid: demoUser.uid,
-      email: demoUser.email,
-      displayName: demoUser.displayName,
-      role: 'user',
-      status: 'active',
-      isDemo: true,
-    };
-    return next();
+  if (typeof guestHeader === 'string' && guestHeader) {
+    const guestUid = verifyGuestToken(guestHeader);
+    if (!guestUid) {
+      return res.status(401).json({ error: 'Your guest session is invalid. Please reopen the studio.', code: 'guest_invalid' });
+    }
+    try {
+      const guest = await getOrCreateDbUser({
+        uid: guestUid,
+        email: `${guestUid}@guest.vellum.local`,
+        emailVerified: false,
+        displayName: 'Guest',
+        avatarUrl: '/src/assets/images/avatar_creative_director_1795323621597.jpg',
+        forceRole: 'user',
+      });
+      if (guest.status === 'suspended') {
+        return res.status(403).json({ error: 'This guest workspace has been suspended.' });
+      }
+      req.authUser = {
+        uid: guest.uid,
+        email: guest.email,
+        displayName: guest.displayName,
+        role: 'user',
+        status: 'active',
+        isDemo: true,
+      };
+      return next();
+    } catch (error) {
+      console.error('Guest sync error:', (error as Error).message);
+      return res.status(503).json({ error: 'Service temporarily unavailable. Please try again.' });
+    }
   }
 
-  return res.status(401).json({ error: 'Unauthorized: Sign in or open the Demo Workspace to continue.' });
+  return res.status(401).json({ error: 'Sign in or open the studio as a guest to continue.' });
 };
 
-export const requireAuthenticatedUser = async (
-  req: AuthRequest,
-  res: Response,
-  next: NextFunction
-) => {
+export const requireAuthenticatedUser = async (req: AuthRequest, res: Response, next: NextFunction) => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Unauthorized: Authentication required.' });
@@ -121,11 +105,7 @@ export const requireAuthenticatedUser = async (
   return requireAuthOrDemo(req, res, next);
 };
 
-export const requireAdmin = async (
-  req: AuthRequest,
-  res: Response,
-  next: NextFunction
-) => {
+export const requireAdmin = async (req: AuthRequest, res: Response, next: NextFunction) => {
   if (!req.authUser || req.authUser.isDemo) {
     return res.status(403).json({ error: 'Forbidden: Administrator role required.' });
   }

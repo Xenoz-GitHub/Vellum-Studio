@@ -9,6 +9,7 @@ import {
 } from '../../core/crop-utils';
 import { getPhotoFrameDef, renderPhotoFrameSvgString } from '../../core/frame-catalog';
 import { renderCutoutIllustrationSvg } from '../../core/svg-cutout-renderer';
+import { SafeSvg } from './SafeSvg';
 
 interface Props {
   element: CustomComponentElement;
@@ -47,9 +48,9 @@ export function Y2KStickerRenderer({
     const kind = String(props.stickerKind || 'balloon');
     const { svg } = renderCutoutIllustrationSvg(kind, props, uid);
     return (
-      <div
+      <SafeSvg
         className="w-full h-full select-none [&>svg]:w-full [&>svg]:h-full [&>svg]:overflow-visible"
-        dangerouslySetInnerHTML={{ __html: svg }}
+        markup={svg}
       />
     );
   }
@@ -129,9 +130,9 @@ export function Y2KStickerRenderer({
     if (!mediaSrc || imgError) {
       return (
         <div className="relative w-full h-full select-none">
-          <div
+          <SafeSvg
             className="w-full h-full [&>svg]:w-full [&>svg]:h-full [&>svg]:overflow-visible"
-            dangerouslySetInnerHTML={{ __html: renderPhotoFrameSvgString(props, uid) }}
+            markup={renderPhotoFrameSvgString(props, uid)}
           />
           {isDropTarget && (
             <svg
@@ -198,11 +199,9 @@ export function Y2KStickerRenderer({
         </svg>
 
         {underlayMarkup && (
-          <svg
-            viewBox={`0 0 ${vw} ${vh}`}
-            preserveAspectRatio="none"
-            className="absolute inset-0 w-full h-full pointer-events-none"
-            dangerouslySetInnerHTML={{ __html: underlayMarkup }}
+          <SafeSvg
+            className="absolute inset-0 w-full h-full pointer-events-none [&>svg]:w-full [&>svg]:h-full"
+            markup={`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vw} ${vh}" preserveAspectRatio="none">${underlayMarkup}</svg>`}
           />
         )}
 
@@ -260,19 +259,16 @@ export function Y2KStickerRenderer({
           </div>
         </div>
 
-        <svg
-          viewBox={`0 0 ${vw} ${vh}`}
-          preserveAspectRatio="none"
-          className="absolute inset-0 w-full h-full pointer-events-none z-30"
-          dangerouslySetInnerHTML={{
-            __html:
-              (isDropTarget
-                ? `<path d="${def.clipPathD}" fill="rgba(125,25,53,0.24)" stroke="#7D1935" stroke-width="5" />`
-                : isCropping
-                ? `<path d="${def.clipPathD}" fill="none" stroke="#7D1935" stroke-width="3" />`
-                : `<path d="${def.clipPathD}" fill="none" stroke="rgba(100,116,139,0.22)" stroke-width="1.5" />`) +
-              overlayMarkup,
-          }}
+        <SafeSvg
+          className="absolute inset-0 w-full h-full pointer-events-none z-30 [&>svg]:w-full [&>svg]:h-full"
+          markup={`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vw} ${vh}" preserveAspectRatio="none">${
+            (isDropTarget
+              ? `<path d="${def.clipPathD}" fill="rgba(125,25,53,0.24)" stroke="#7D1935" stroke-width="5" />`
+              : isCropping
+              ? `<path d="${def.clipPathD}" fill="none" stroke="#7D1935" stroke-width="3" />`
+              : `<path d="${def.clipPathD}" fill="none" stroke="rgba(100,116,139,0.22)" stroke-width="1.5" />`) +
+            overlayMarkup
+          }</svg>`}
         />
 
         {isDropTarget && (

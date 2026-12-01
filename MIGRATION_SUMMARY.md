@@ -13,7 +13,7 @@ This document outlines all changes made to migrate Vellum Studio from Firebase t
 
 ### Database Connection:
 ```
-DATABASE_URL=postgresql://neondb_owner:npg_XqcIN7fL3dxA@ep-solitary-butterfly-bdmhkkvn-pooler.c-8.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+DATABASE_URL=postgresql://<user>:<password>@<your-neon-host>/neondb?sslmode=require
 ```
 
 ### Tables Created:
@@ -210,7 +210,7 @@ export const config: NeonConfig = {
 
 ### .env.local (Created)
 ```env
-DATABASE_URL=postgresql://neondb_owner:npg_XqcIN7fL3dxA@ep-solitary-butterfly-bdmhkkvn-pooler.c-8.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+DATABASE_URL=postgresql://<user>:<password>@<your-neon-host>/neondb?sslmode=require
 NEON_AUTH_URL=https://ep-solitary-butterfly-bdmhkkvn.neonauth.c-8.us-east-2.aws.neon.tech/neondb/auth
 ADMIN_EMAILS=
 ```

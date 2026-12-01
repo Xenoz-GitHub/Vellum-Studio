@@ -90,7 +90,7 @@ taskkill /PID <PID> /F
 
 Make sure `.env.local` exists with:
 ```env
-DATABASE_URL=postgresql://neondb_owner:npg_XqcIN7fL3dxA@ep-solitary-butterfly-bdmhkkvn-pooler.c-8.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+DATABASE_URL=postgresql://<user>:<password>@<your-neon-host>/neondb?sslmode=require
 ```
 
 ### Module Not Found
