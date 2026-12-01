@@ -116,16 +116,28 @@ app.use((req, res, next) => (LARGE_BODY_ROUTES.some((r) => r.test(req.path)) ? l
 
 // Rate limits (per client IP, per server instance).
 app.use('/api', rateLimit({ windowMs: 60_000, max: 300 }));
-const guestSessionLimiter = rateLimit({ windowMs: 60 * 60_000, max: 60, message: 'Too many new guest sessions from this network. Try again later.' });
+const guestSessionLimiter = rateLimit({
+  windowMs: 60 * 60_000,
+  max: 60,
+  message: 'Too many new guest sessions from this network. Try again later.',
+  shared: (key) => platform.allowRequest('GUEST_SESSION_LIMIT', key),
+});
 const shareVerifyLimiter = rateLimit({
   windowMs: 15 * 60_000,
   max: 10,
   key: (req) => `${clientIp(req)}|${req.params.token}`,
   message: 'Too many password attempts. Wait 15 minutes and try again.',
+  // Holds across all Cloudflare servers, not just one instance.
+  shared: (key) => platform.allowRequest('SHARE_VERIFY_LIMIT', key),
 });
 const previewLimiter = rateLimit({ windowMs: 60_000, max: 40 });
 const generateLimiter = rateLimit({ windowMs: 60_000, max: 20, message: 'You are generating very quickly. Wait a minute and try again.' });
-const uploadLimiter = rateLimit({ windowMs: 10 * 60_000, max: 30, message: 'Too many uploads. Wait a few minutes and try again.' });
+const uploadLimiter = rateLimit({
+  windowMs: 10 * 60_000,
+  max: 30,
+  message: 'Too many uploads. Wait a few minutes and try again.',
+  shared: (key) => platform.allowRequest('UPLOAD_LIMIT', key),
+});
 
 const upload = multer({
   storage: multer.memoryStorage(),

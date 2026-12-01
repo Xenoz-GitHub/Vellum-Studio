@@ -108,6 +108,11 @@ export interface RateLimitOptions {
   /** Builds the bucket key; defaults to the client IP. */
   key?: (req: Request) => string;
   message?: string;
+  /**
+   * Optional shared limiter (e.g. Cloudflare's rate limiting binding) checked
+   * after the in-memory one, for limits that must hold across server instances.
+   */
+  shared?: (key: string) => Promise<boolean>;
 }
 
 /** Fixed-window, in-memory rate limiter (per server instance / Worker isolate). */
@@ -136,10 +141,17 @@ export function rateLimit(options: RateLimitOptions) {
     res.setHeader('RateLimit-Limit', String(options.max));
     res.setHeader('RateLimit-Remaining', String(remaining));
     res.setHeader('RateLimit-Reset', String(Math.ceil((bucket.resetAt - now) / 1000)));
-    if (bucket.count > options.max) {
-      res.setHeader('Retry-After', String(Math.ceil((bucket.resetAt - now) / 1000)));
+    const reject = (retryAfterSeconds: number) => {
+      res.setHeader('Retry-After', String(retryAfterSeconds));
       return res.status(429).json({ error: options.message || 'Too many requests. Please wait a moment and try again.' });
+    };
+    if (bucket.count > options.max) {
+      return reject(Math.ceil((bucket.resetAt - now) / 1000));
     }
-    next();
+    if (!options.shared) return next();
+    options.shared(key).then(
+      (allowed) => (allowed ? next() : reject(60)),
+      () => next()
+    );
   };
 }

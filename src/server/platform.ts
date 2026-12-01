@@ -71,4 +71,8 @@ export const platform: Platform = {
     });
     return drizzle(pool, { schema });
   },
+
+  async allowRequest() {
+    return true;
+  },
 };

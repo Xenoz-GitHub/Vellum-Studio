@@ -22,6 +22,10 @@ export default defineConfig({
       ASSETS: bindings.assets(),
       // Uploaded images and documents.
       UPLOADS: bindings.kv(),
+      // Rate limits enforced across Cloudflare's network (per key, per minute).
+      SHARE_VERIFY_LIMIT: bindings.rateLimit({ namespace: '1001', simple: { limit: 5, period: 60 } }),
+      GUEST_SESSION_LIMIT: bindings.rateLimit({ namespace: '1002', simple: { limit: 10, period: 60 } }),
+      UPLOAD_LIMIT: bindings.rateLimit({ namespace: '1003', simple: { limit: 10, period: 60 } }),
       NODE_ENV: bindings.text('production'),
       NEON_AUTH_URL: bindings.text('https://ep-solitary-butterfly-bdmhkkvn.neonauth.c-8.us-east-2.aws.neon.tech/neondb/auth'),
       DATABASE_URL: bindings.secret(),
