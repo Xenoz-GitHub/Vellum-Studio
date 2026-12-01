@@ -50,10 +50,18 @@ import {
   ALLOWED_MIME_TYPES,
   storeAndProcessUploadedFile,
 } from './src/services/file-processor.ts';
-import { AlgorithmicGenerator } from './src/services/algorithmic-generator.ts';
-import { AdvancedAlgorithmicGenerator } from './src/services/advanced-algorithmic-generator.ts';
-import { CreditsSystem } from './src/services/credits-system.ts';
-import { PaymentIntegration } from './src/services/payment-integration.ts';
+import { generatePresentationOutlineWithAi, renderDocumentFromApprovedOutline } from './src/services/ai-service.ts';
+import {
+  SMART_ENGINE_ID,
+  analyzeBrief,
+  buildSmartOutline,
+  buildTheme,
+  composeSmartPresentation,
+  generateSmartDesign,
+  selectPalette,
+  createRng,
+} from './src/core/smart-generator.ts';
+import { buildSitemapXml, buildRobotsTxt } from './src/lib/sitemap.ts';
 import {
   PresentationDocumentSchema,
   SlideOutlineItemSchema,
@@ -105,6 +113,42 @@ async function resolveLocalImageAsset(src: string): Promise<{ base64: string; mi
 // Health check
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, service: 'vellum-studio' });
+});
+
+// ==================== SEO: sitemap.xml & robots.txt ====================
+function resolveSiteUrl(req: express.Request): string {
+  if (process.env.SITE_URL) return process.env.SITE_URL;
+  const proto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0] || req.protocol;
+  return `${proto}://${req.get('host')}`;
+}
+
+app.get('/sitemap.xml', (req, res) => {
+  res.type('application/xml').set('Cache-Control', 'public, max-age=3600').send(buildSitemapXml(resolveSiteUrl(req)));
+});
+
+app.get('/robots.txt', (req, res) => {
+  res.type('text/plain').set('Cache-Control', 'public, max-age=3600').send(buildRobotsTxt(resolveSiteUrl(req)));
+});
+
+// Android APK download: served with the correct MIME type so phones offer to install it.
+app.get('/downloads/:file', async (req, res, next) => {
+  const safe = path.basename(req.params.file);
+  if (!safe.endsWith('.apk')) return next();
+  const candidates = [
+    path.resolve(process.cwd(), 'dist', 'downloads', safe),
+    path.resolve(process.cwd(), 'public', 'downloads', safe),
+  ];
+  for (const file of candidates) {
+    try {
+      await fs.access(file);
+      res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+      res.setHeader('Content-Disposition', `attachment; filename="${safe}"`);
+      return res.sendFile(file);
+    } catch {
+      // try next location
+    }
+  }
+  res.status(404).json({ error: 'APK not found. Build it with "npm run android:build".' });
 });
 
 // Public catalog endpoints
@@ -833,250 +877,119 @@ app.delete('/api/uploads/:id', requireAuthOrDemo, async (req: AuthRequest, res) 
   }
 });
 
-// ==================== ALGORITHMIC GENERATION ROUTES ====================
+// ==================== SMART GENERATION ROUTES ====================
+// Everything is free: no credits, no quotas, no paywalls.
 
-// Generate presentation algorithmically (no external AI APIs)
+const GenerateRequestSchema = z.object({
+  prompt: z.string().trim().min(3).max(4000),
+  format: z
+    .enum(['presentation', 'pubmat', 'social-post', 'story', 'poster', 'certificate', 'invitation', 'infographic', 'banner'])
+    .default('presentation'),
+  style: z.enum(['auto', 'bold', 'elegant', 'playful', 'minimal', 'corporate', 'retro']).default('auto'),
+  paletteId: z.string().max(60).optional(),
+  themeId: z.string().max(80).optional(),
+  pageCount: z.coerce.number().int().min(1).max(20).optional(),
+  slideCount: z.coerce.number().int().min(1).max(20).optional(),
+  category: z.string().max(60).default('Business'),
+  seed: z.coerce.number().int().min(0).max(4294967295).optional(),
+  imageAssets: z.array(z.string().max(500)).max(12).default([]),
+});
+
+// Generate any design (deck, pubmat, poster, certificate, …) with the offline smart engine.
 app.post('/api/generate', requireAuthOrDemo, async (req: AuthRequest, res) => {
   const start = Date.now();
-  const {
-    prompt,
-    slideCount = 6,
-    category = 'Business',
-    themeId = 'gallery-alabaster',
-    aspectRatio = '16:9',
-    designPreferences = {},
-  } = req.body || {};
-
-  if (!prompt || String(prompt).trim().length < 3) {
-    return res.status(400).json({ error: 'Please provide a presentation prompt or topic.' });
+  const parsed = GenerateRequestSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Please describe what you want to create (at least 3 characters).' });
   }
+  const input = parsed.data;
 
   try {
-    // Use advanced generator for better results
-    const generationRequest = {
-      prompt: String(prompt),
-      slideCount: Math.min(20, Math.max(1, Number(slideCount))),
-      category: String(category),
-      themeId: String(themeId),
-      aspectRatio: String(aspectRatio),
-      designPreferences: {
-        useBorders: designPreferences.useBorders !== false,
-        useBackgrounds: designPreferences.useBackgrounds !== false,
-        useElements: designPreferences.useElements !== false,
-        fontStyle: designPreferences.fontStyle || 'modern',
-        colorScheme: designPreferences.colorScheme || 'vibrant',
-      },
-    };
+    const presetTokens = input.themeId ? DESIGN_TOKEN_PRESETS.find((t) => t.id === input.themeId) : undefined;
+    const result = generateSmartDesign({
+      prompt: input.prompt,
+      format: input.format,
+      style: input.style,
+      paletteId: input.paletteId,
+      tokens: presetTokens,
+      pageCount: input.pageCount ?? input.slideCount,
+      category: input.category,
+      seed: input.seed,
+      images: input.imageAssets,
+      id: `deck-${crypto.randomUUID().slice(0, 12)}`,
+    });
 
-    // Calculate tokens with advanced algorithm
-    const tokenUsage = AdvancedAlgorithmicGenerator.calculateAdvancedTokens(generationRequest);
-
-    const userCredits = await CreditsSystem.getUserCredits(req.authUser!.uid);
-    
-    if (userCredits.available < tokenUsage.creditsDeducted) {
-      return res.status(402).json({
-        error: `Insufficient credits. Required: ${tokenUsage.creditsDeducted}, Available: ${userCredits.available}`,
-        tokensRequired: tokenUsage.tokensUsed,
-        creditsRequired: tokenUsage.creditsDeducted,
-        creditsAvailable: userCredits.available,
-        suggestion: 'Claim your free 50 credits (available every 12 hours) or purchase a plan',
-      });
-    }
-
-    // Generate presentation with advanced algorithm
-    const document = AdvancedAlgorithmicGenerator.generateAdvancedPresentation(generationRequest);
-
-    // Create presentation record
+    const document = result.document;
     const created = await createPresentationRecord({
+      id: document.id,
       ownerUid: req.authUser!.uid,
       title: document.title,
       description: document.description,
       category: document.category,
       themeId: document.themeId,
-      thumbnailUrl: '',
-      sourceType: 'algorithmic-advanced',
+      thumbnailUrl: input.imageAssets[0] || '',
+      sourceType: SMART_ENGINE_ID,
       document,
     });
 
-    // Deduct credits
-    const newBalance = await CreditsSystem.deductCredits({
-      userUid: req.authUser!.uid,
-      creditsUsed: tokenUsage.creditsDeducted,
-      tokensUsed: tokenUsage.tokensUsed,
-      action: 'generate_presentation',
-      metadata: {
-        presentationId: created.id,
-        slideCount: document.slides.length,
-        category: document.category,
-        designPreferences: generationRequest.designPreferences,
-        durationMs: Date.now() - start,
-      },
-    });
+    await recordUserActivity(
+      req.authUser!.uid,
+      'ai_generate',
+      75,
+      { presentationId: created.id, slideCount: document.slides.length, format: input.format },
+      req.headers['x-client-date'] as string
+    ).catch(() => undefined);
 
     res.status(201).json({
       presentation: created,
-      tokenUsage,
-      creditsRemaining: newBalance.available,
+      format: result.format.id,
+      seed: result.seed,
+      palette: result.theme.palette.id,
+      analysis: {
+        title: result.brief.title,
+        domain: result.brief.domain,
+        intent: result.brief.intent,
+        date: result.brief.date,
+        time: result.brief.time,
+        venue: result.brief.venue,
+      },
+      qualityReport: evaluatePresentationQuality(document),
       durationMs: Date.now() - start,
-      designApplied: generationRequest.designPreferences,
     });
   } catch (error: any) {
-    console.error('Algorithmic generation error:', error);
-    res.status(500).json({
-      error: error.message || 'Generation failed.',
-      details: process.env.NODE_ENV === 'development' ? error.stack : undefined,
+    console.error('Smart generation error:', error);
+    res.status(500).json({ error: error?.message || 'Generation failed.' });
+  }
+});
+
+// Instant preview without saving (used by the generator studio to show variations).
+app.post('/api/generate/preview', async (req, res) => {
+  const parsed = GenerateRequestSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Please describe what you want to create (at least 3 characters).' });
+  }
+  const input = parsed.data;
+  try {
+    const presetTokens = input.themeId ? DESIGN_TOKEN_PRESETS.find((t) => t.id === input.themeId) : undefined;
+    const result = generateSmartDesign({
+      prompt: input.prompt,
+      format: input.format,
+      style: input.style,
+      paletteId: input.paletteId,
+      tokens: presetTokens,
+      pageCount: Math.min(input.pageCount ?? input.slideCount ?? 1, 20),
+      category: input.category,
+      seed: input.seed,
+      images: input.imageAssets,
     });
-  }
-});
-
-// Get credits info
-app.get('/api/credits', requireAuthOrDemo, async (req: AuthRequest, res) => {
-  try {
-    const credits = await CreditsSystem.getUserCredits(req.authUser!.uid);
-    res.json({
-      credits,
-      rates: CreditsSystem.CREDIT_RATES,
-      costs: CreditsSystem.CREDIT_COSTS,
-    });
+    res.json({ document: result.document, seed: result.seed, palette: result.theme.palette.id });
   } catch (error: any) {
-    console.error('Credits info error:', error);
-    res.status(500).json({ error: 'Failed to fetch credits info.' });
+    console.error('Smart preview error:', error);
+    res.status(500).json({ error: 'Preview failed.' });
   }
 });
 
-// Claim daily login bonus
-app.post('/api/credits/daily', requireAuthOrDemo, async (req: AuthRequest, res) => {
-  try {
-    const result = await CreditsSystem.claimDailyLoginBonus(
-      req.authUser!.uid,
-      req.headers['x-client-date'] as string
-    );
-    
-    if (!result) {
-      return res.json({ claimed: false, message: 'Already claimed today' });
-    }
-    
-    res.json({
-      claimed: true,
-      creditsEarned: CreditsSystem.CREDIT_RATES.DAILY_LOGIN,
-      newBalance: result,
-    });
-  } catch (error: any) {
-    console.error('Daily bonus error:', error);
-    res.status(500).json({ error: 'Failed to claim daily bonus.' });
-  }
-});
-
-// NEW: Claim free credits every 12 hours
-app.post('/api/credits/free', requireAuthOrDemo, async (req: AuthRequest, res) => {
-  try {
-    const result = await CreditsSystem.claimFreeCredits12H(req.authUser!.uid);
-    
-    if (!result) {
-      return res.json({ 
-        claimed: false, 
-        message: 'Free credits already claimed. Next claim available in less than 12 hours.',
-        nextAvailableIn: '< 12 hours'
-      });
-    }
-    
-    res.json({
-      claimed: true,
-      creditsEarned: CreditsSystem.CREDIT_RATES.FREE_DAILY_12H,
-      newBalance: result,
-      message: `Successfully claimed ${CreditsSystem.CREDIT_RATES.FREE_DAILY_12H} free credits!`,
-    });
-  } catch (error: any) {
-    console.error('Free credits error:', error);
-    res.status(500).json({ error: 'Failed to claim free credits.' });
-  }
-});
-
-// ==================== PAYMENT ROUTES ====================
-
-// Get payment plans
-app.get('/api/payment/plans', (_req, res) => {
-  try {
-    const plans = PaymentIntegration.getPaymentPlans();
-    res.json({ plans, currency: { php: '₱', usd: '$' } });
-  } catch (error: any) {
-    console.error('Payment plans error:', error);
-    res.status(500).json({ error: 'Failed to fetch payment plans.' });
-  }
-});
-
-// Create GCash payment
-app.post('/api/payment/gcash', requireAuthOrDemo, async (req: AuthRequest, res) => {
-  try {
-    const { plan, email } = req.body || {};
-    
-    if (!plan || !['STARTER', 'PRO', 'BUSINESS', 'ENTERPRISE'].includes(plan)) {
-      return res.status(400).json({ error: 'Invalid payment plan.' });
-    }
-    
-    const paymentResponse = await PaymentIntegration.createGCashPayment({
-      userUid: req.authUser!.uid,
-      plan,
-      method: 'gcash',
-      email: email || req.authUser!.email,
-    });
-    
-    res.json(paymentResponse);
-  } catch (error: any) {
-    console.error('GCash payment error:', error);
-    res.status(500).json({ error: 'Failed to create GCash payment.' });
-  }
-});
-
-// Create PayPal payment
-app.post('/api/payment/paypal', requireAuthOrDemo, async (req: AuthRequest, res) => {
-  try {
-    const { plan, email } = req.body || {};
-    
-    if (!plan || !['STARTER', 'PRO', 'BUSINESS', 'ENTERPRISE'].includes(plan)) {
-      return res.status(400).json({ error: 'Invalid payment plan.' });
-    }
-    
-    const paymentResponse = await PaymentIntegration.createPayPalPayment({
-      userUid: req.authUser!.uid,
-      plan,
-      method: 'paypal',
-      email: email || req.authUser!.email,
-    });
-    
-    res.json(paymentResponse);
-  } catch (error: any) {
-    console.error('PayPal payment error:', error);
-    res.status(500).json({ error: 'Failed to create PayPal payment.' });
-  }
-});
-
-// Payment webhook (for production)
-app.post('/api/payment/webhook/:method', async (req, res) => {
-  try {
-    const { method } = req.params;
-    const { transactionId, status, userUid, plan } = req.body || {};
-    
-    if (!['gcash', 'paypal'].includes(method)) {
-      return res.status(400).json({ error: 'Invalid payment method.' });
-    }
-    
-    const result = await PaymentIntegration.handlePaymentWebhook(
-      method as 'gcash' | 'paypal',
-      transactionId,
-      status,
-      userUid,
-      plan
-    );
-    
-    res.json(result);
-  } catch (error: any) {
-    console.error('Payment webhook error:', error);
-    res.status(500).json({ error: 'Failed to process payment webhook.' });
-  }
-});
-
-// ==================== LEGACY AI ROUTES (DEPRECATED) ====================
+// ==================== OUTLINE → COMPOSE PIPELINE ====================
 
 // Multi-stage AI Pipeline: Stage 1-4 Outline Synthesis
 app.post('/api/ai/outline', requireAuthOrDemo, async (req: AuthRequest, res) => {
@@ -1136,16 +1049,42 @@ app.post('/api/ai/outline', requireAuthOrDemo, async (req: AuthRequest, res) => 
     const configRows = await db.select().from(aiConfigs).limit(1);
     const activeModel = configRows[0]?.modelName || 'gemini-4-hydrogen';
 
-    const plan = await generatePresentationOutlineWithAi({
-      prompt: String(prompt),
-      slideCount: Math.min(14, Math.max(3, Number(slideCount) || 6)),
-      category: String(category),
-      referenceMode: String(referenceMode),
-      referenceNotes: String(referenceNotes),
-      sources,
-      referenceImages,
-      modelName: activeModel,
-    });
+    const targetSlides = Math.min(20, Math.max(3, Number(slideCount) || 8));
+    let plan: Awaited<ReturnType<typeof generatePresentationOutlineWithAi>>;
+    const geminiKey = process.env.GEMINI_API_KEY;
+    const aiConfigured = Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY');
+    try {
+      if (!aiConfigured) throw new Error('AI provider not configured');
+      plan = await generatePresentationOutlineWithAi({
+        prompt: String(prompt),
+        slideCount: targetSlides,
+        category: String(category),
+        referenceMode: String(referenceMode),
+        referenceNotes: String(referenceNotes),
+        sources,
+        referenceImages,
+        modelName: activeModel,
+      });
+    } catch (aiError: any) {
+      if (aiConfigured) console.warn('AI outline failed, using the offline smart engine:', aiError?.message);
+      // Offline smart engine: always available, no API key required.
+      const brief = analyzeBrief(String(prompt), String(category));
+      const smart = buildSmartOutline(brief, {
+        slideCount: targetSlides,
+        category: String(category),
+        sourceTexts: sources.map((s: { extractedText: string }) => s.extractedText).filter(Boolean),
+      });
+      const palette = selectPalette(brief.domain, createRng(brief.raw.length + targetSlides));
+      plan = {
+        ...smart,
+        suggestedThemeId: palette.id,
+        sourceRefs: sources.map((s: { id: string; filename: string; extractedText: string }) => ({
+          sourceId: s.id,
+          filename: s.filename,
+          excerpt: s.extractedText ? s.extractedText.slice(0, 180) : 'Uploaded visual/PDF document',
+        })),
+      };
+    }
 
     await db.insert(generationJobs).values({
       id: jobId,
@@ -1174,7 +1113,7 @@ app.post('/api/ai/outline', requireAuthOrDemo, async (req: AuthRequest, res) => 
       .catch(() => {});
 
     res.status(502).json({
-      error: error.message || 'AI outline generation failed. Verify GEMINI_API_KEY configuration.',
+      error: error.message || 'Outline generation failed. Please try again.',
     });
   }
 });
@@ -1194,6 +1133,11 @@ app.post('/api/ai/compose', requireAuthOrDemo, async (req: AuthRequest, res) => 
         .array(z.object({ sourceId: z.string(), filename: z.string(), excerpt: z.string() }))
         .default([]),
       allowCustomComponents: z.boolean().default(true),
+      style: z.enum(['auto', 'bold', 'elegant', 'playful', 'minimal', 'corporate', 'retro']).default('auto'),
+      paletteId: z.string().max(60).optional(),
+      prompt: z.string().max(4000).optional(),
+      seed: z.coerce.number().int().min(0).max(4294967295).optional(),
+      engine: z.enum(['smart', 'classic']).default('smart'),
     });
 
     const parsed = schema.safeParse(req.body);
@@ -1201,28 +1145,75 @@ app.post('/api/ai/compose', requireAuthOrDemo, async (req: AuthRequest, res) => 
       return res.status(400).json({ error: 'Invalid outline composition payload.' });
     }
 
-    const tokenRows = await db
-      .select()
-      .from(designTokenSets)
-      .where(eq(designTokenSets.id, parsed.data.themeId))
-      .limit(1);
-    const tokens =
-      (tokenRows[0]?.tokens as any) ||
-      DESIGN_TOKEN_PRESETS.find((t) => t.id === parsed.data.themeId) ||
-      DESIGN_TOKEN_PRESETS[0];
+    const tokenRows = parsed.data.paletteId
+      ? []
+      : await db
+          .select()
+          .from(designTokenSets)
+          .where(eq(designTokenSets.id, parsed.data.themeId))
+          .limit(1)
+          .catch(() => []);
+    const presetTokens =
+      (tokenRows[0]?.tokens as any) || DESIGN_TOKEN_PRESETS.find((t) => t.id === parsed.data.themeId);
 
     const deckId = `deck-${crypto.randomUUID().slice(0, 12)}`;
-    const { document, qualityReport } = await renderDocumentFromApprovedOutline({
-      id: deckId,
-      title: parsed.data.title,
-      description: parsed.data.description,
-      category: parsed.data.category,
-      outline: parsed.data.outline,
-      tokens,
-      imageAssets: parsed.data.imageAssets,
-      sourceRefs: parsed.data.sourceRefs,
-      allowCustomComponents: parsed.data.allowCustomComponents,
-    });
+    let document: any;
+    let qualityReport: ReturnType<typeof evaluatePresentationQuality>;
+    if (parsed.data.engine === 'classic' && presetTokens) {
+      ({ document, qualityReport } = await renderDocumentFromApprovedOutline({
+        id: deckId,
+        title: parsed.data.title,
+        description: parsed.data.description,
+        category: parsed.data.category,
+        outline: parsed.data.outline,
+        tokens: presetTokens,
+        imageAssets: parsed.data.imageAssets,
+        sourceRefs: parsed.data.sourceRefs,
+        allowCustomComponents: parsed.data.allowCustomComponents,
+      }));
+    } else {
+      const brief = analyzeBrief(parsed.data.prompt || `${parsed.data.title}. ${parsed.data.description}`, parsed.data.category);
+      brief.title = parsed.data.title;
+      const seed = parsed.data.seed ?? (brief.raw.length * 2654435761) >>> 0;
+      const palette = presetTokens
+        ? undefined
+        : selectPalette(brief.domain, createRng(seed), parsed.data.paletteId || parsed.data.themeId);
+      const theme = presetTokens
+        ? buildTheme(
+            {
+              id: presetTokens.id,
+              name: presetTokens.name,
+              domains: [],
+              dark: contrastRatio('#FFFFFF', presetTokens.colors.background) > contrastRatio('#111111', presetTokens.colors.background),
+              background: presetTokens.colors.background,
+              surface: presetTokens.colors.surface,
+              ink: presetTokens.colors.ink,
+              muted: presetTokens.colors.muted,
+              accent: presetTokens.colors.accent,
+              accent2: presetTokens.colors.chartPalette[1] || presetTokens.colors.accent,
+              accent3: presetTokens.colors.chartPalette[2] || presetTokens.colors.accent,
+              displayFont: presetTokens.typography.displayFont,
+              bodyFont: presetTokens.typography.bodyFont,
+            },
+            parsed.data.style,
+            brief.domain
+          )
+        : buildTheme(palette!, parsed.data.style, brief.domain);
+      document = composeSmartPresentation({
+        id: deckId,
+        title: parsed.data.title,
+        description: parsed.data.description,
+        category: parsed.data.category,
+        outline: parsed.data.outline,
+        theme,
+        brief,
+        seed,
+        images: parsed.data.imageAssets,
+        sourceRefs: parsed.data.sourceRefs,
+      });
+      qualityReport = evaluatePresentationQuality(document);
+    }
+    const tokens = document.tokens;
 
     const created = await createPresentationRecord({
       id: deckId,
@@ -1232,7 +1223,7 @@ app.post('/api/ai/compose', requireAuthOrDemo, async (req: AuthRequest, res) => 
       category: parsed.data.category,
       themeId: tokens.id,
       thumbnailUrl: parsed.data.imageAssets[0] || '',
-      sourceType: 'ai',
+      sourceType: parsed.data.engine === 'classic' ? 'ai' : SMART_ENGINE_ID,
       document,
     });
 
@@ -1626,6 +1617,11 @@ app.patch('/api/admin/users/:uid', requireAuthOrDemo, requireAdmin, async (req: 
     console.error('User role update error:', error);
     res.status(500).json({ error: 'Failed to update user.' });
   }
+});
+
+// Unknown API routes return JSON instead of falling through to the web app.
+app.all('/api/*', (_req, res) => {
+  res.status(404).json({ error: 'Not found.' });
 });
 
 // Mount Vite in dev or serve dist/ in production

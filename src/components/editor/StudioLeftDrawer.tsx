@@ -54,6 +54,7 @@ import {
   type TablePresetDef,
 } from '../../core/data-presets';
 import { SlideCanvas } from '../renderer/SlideCanvas';
+import { getExtraTextPresets } from '../../core/text-presets';
 
 export type StudioRailTab =
   | 'slides'
@@ -90,6 +91,9 @@ export interface TextPresetInput {
   outlineWidth?: number;
   rotation?: number;
   lineHeight?: number;
+  letterSpacing?: number;
+  fontStyle?: 'normal' | 'italic';
+  gradientText?: string;
 }
 
 interface StudioLeftDrawerProps {
@@ -391,6 +395,7 @@ export function StudioLeftDrawer({
       fontWeight: 400,
       color: doc.tokens.colors.ink,
     },
+    ...getExtraTextPresets(doc.tokens),
   ];
 
   return (
@@ -586,6 +591,14 @@ export function StudioLeftDrawer({
                       'Nature & Fauna',
                       'Ribbons & Badges',
                       'Sparkles & Hearts',
+                      'Infographics',
+                      'Callouts & Labels',
+                      'Abstract & Blobs',
+                      'Social & UI',
+                      'Philippine Pride',
+                      'Food & Drinks',
+                      'Sports & Games',
+                      'Events & Music',
                       'Shapes',
                     ].map((cat) => (
                       <button
@@ -1403,7 +1416,14 @@ export function StudioLeftDrawer({
                         style={{
                           fontFamily: preset.fontFamily,
                           fontWeight: preset.fontWeight,
-                          color: preset.backgroundColor ? preset.backgroundColor : doc.tokens.colors.ink,
+                          fontStyle: preset.fontStyle || 'normal',
+                          letterSpacing: preset.letterSpacing ? `${Math.min(0.2, preset.letterSpacing)}em` : undefined,
+                          textShadow: preset.textShadow,
+                          ...(preset.gradientText
+                            ? { backgroundImage: preset.gradientText, WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent' }
+                            : preset.backgroundColor && preset.color
+                              ? { color: preset.color, backgroundColor: preset.backgroundColor, display: 'inline-block', padding: '0 6px', borderRadius: preset.borderRadius ?? 4 }
+                              : { color: preset.backgroundColor ? preset.backgroundColor : preset.color || doc.tokens.colors.ink }),
                         }}
                       >
                         {preset.previewText || preset.name}

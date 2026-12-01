@@ -2,6 +2,7 @@ import type { CutoutItemDef } from './svg-cutout-renderer';
 import { CRAYON_DOODLE_CATALOG, renderCrayonDoodleSvg } from './crayon-doodle-catalog';
 import { TECH_HUD_CATALOG, renderTechHudSvg } from './tech-hud-catalog';
 import { HERITAGE_VINTAGE_CATALOG, renderHeritageVintageSvg } from './heritage-vintage-catalog';
+import { ESSENTIALS_CATALOG, renderEssentialsSvg } from './essentials-catalog';
 
 function esc(str: string): string {
   return String(str)
@@ -13,6 +14,7 @@ function esc(str: string): string {
 }
 
 export const EXTENDED_CUTOUT_CATALOG: CutoutItemDef[] = [
+  ...ESSENTIALS_CATALOG,
   ...CRAYON_DOODLE_CATALOG,
   ...TECH_HUD_CATALOG,
   ...HERITAGE_VINTAGE_CATALOG,
@@ -1802,6 +1804,7 @@ export function renderExtendedDesignSvg(
 
     default:
       return (
+        renderEssentialsSvg(kind, c1, c2, acc, out, label, uid) ??
         renderTechHudSvg(kind, c1, c2, acc, out, label, uid) ??
         renderHeritageVintageSvg(kind, c1, c2, acc, out, label, uid) ??
         renderCrayonDoodleSvg(kind, c1, c2, acc, out, uid)

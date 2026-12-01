@@ -48,31 +48,50 @@ Server runs on: **http://localhost:3000**
 
 ## ✨ What's New
 
-### Recent Updates
-✅ **Migrated to Neon Auth** - Uses Neon's Managed Better Auth instead of Firebase  
-✅ **Authentication Required** - All pages now require sign-in  
-✅ **Removed Demo Mode** - Secure authentication for all features  
-✅ **Fixed Favicon** - No more 404 errors  
-✅ **Improved Landing Page** - Better CTAs and user flow
+### Free for everyone
+Vellum Studio has **no pricing, no credits and no paywalls**. The credit system, payment
+plans (GCash / PayPal) and their API routes have been removed. Every feature is available to
+every user, with unlimited generations.
 
-## 🎯 Features
+### Smart Generator (offline, no API key needed)
+Describe what you need in one sentence and Vellum composes an editable design. The engine
+(`src/core/smart-generator.ts`) reads the brief — title, dates, times, venues, prices, links,
+bullet points and statistics — picks a matching palette and type pairing, and lays out every
+page from native, editable elements with auto-fitted text (calibrated against real browser
+font metrics, so text never overflows).
 
-### Core Capabilities
-- 🎨 **Visual Editor** - Drag-and-drop presentation builder
-- 🤖 **AI Generation** - Create presentations from prompts
-- 📑 **Template Library** - Professional pre-designed templates
-- 🎭 **Design Tokens** - Consistent design system
-- 📤 **PPTX Export** - Export to editable PowerPoint
-- 🔗 **Share Links** - Collaborative sharing with permissions
-- 👥 **User Profiles** - Track progress and achievements
+| Format | Size | Notes |
+|--------|------|-------|
+| Presentation (PPT) | 1280×720 | Cover, agenda, cards, charts, big numbers, comparison, timeline, process, quote, closing |
+| PubMat | 1080×1350 | Event details card, CTA, decorations |
+| Social post / carousel | 960×960 | Set pages > 1 for a swipeable carousel |
+| Story / Reel cover | 720×1280 | |
+| Poster / Flyer | A4 | |
+| Certificate | A4 landscape | Recipient, seal, signature lines |
+| Invitation | 5×7 | |
+| Infographic | 800×2000 | Numbered sections and stats |
+| Banner / cover | 1500×500 | |
 
-### Authentication & Security
-- 🔐 Neon Auth (Managed Better Auth)
-- 🌐 Google OAuth + Email/Password sign-in
-- 🛡️ Protected routes with AuthGuard
-- 🔑 JWT token verification
-- 👤 User role management (user/admin)
-- 🔄 Automatic session refresh
+7 styles (Auto, Bold, Elegant, Playful, Minimal, Corporate, Retro) × 20 palettes, and every
+generation offers three variations. If `GEMINI_API_KEY` is configured it is only used to
+write richer slide outlines; without it the offline outline builder is used automatically.
+
+### More elements
+71 new recolorable elements in 8 categories — Infographics, Callouts & Labels, Abstract &
+Blobs, Social & UI, **Philippine Pride** (parol, jeepney, sampaguita, bahay kubo…), Food &
+Drinks, Sports & Games, Events & Music — plus 12 new text style presets.
+
+### Android app (Gradle) + installable web app
+- `android/` is a Gradle project (Android Gradle Plugin 8.7, Gradle 8.11) that wraps the
+  web app in a lightweight native WebView shell with file uploads and export downloads.
+- The built APK is published at `/downloads/vellum-studio.apk`, with its size and SHA-256
+  fingerprint shown on the **/download** page together with a caution about the
+  **Google Play Protect** warning that appears for apps installed outside the Play Store.
+- The site is also an installable PWA (`manifest.webmanifest`, `sw.js`, offline page).
+
+### SEO
+`/sitemap.xml` and `/robots.txt` are generated from the request host (or `SITE_URL`).
+`SITE_URL=https://your-domain npm run build` also writes static copies into `dist/`.
 
 ## 🏗️ Project Structure
 
@@ -109,13 +128,14 @@ The following pages require authentication:
 
 - `/dashboard` - User workspace
 - `/editor/:id` - Presentation editor
-- `/templates` - Template browser
-- `/create` - AI generation studio
+- `/create` - Generation studio
 - `/profile` - User profile
 - `/admin` - Admin console (requires admin role)
 
 Public pages (no auth required):
 - `/` - Landing page
+- `/download` - Android app download & install guide
+- `/templates` - Template browser
 - `/share/:token` - Shared presentations
 
 ## 🛠️ Development
@@ -130,9 +150,20 @@ npm run dev              # Start dev server
 npm run build            # Production build
 npm run preview          # Preview build
 
-# Type Checking
+# Type Checking & tests
 npm run lint             # TypeScript check
+npm test                 # Engine + smart generator test suites
+
+# Android app
+npm run android:build                          # build APK; app asks for the server address on first launch
+npm run android:build -- https://your-domain   # build APK that opens your site directly
+npm run icons                                  # regenerate PWA + Android launcher icons
 ```
+
+`npm run android:build` needs the Android SDK (set `sdk.dir` in `android/local.properties`)
+and JDK 17. Release builds are signed with your keystore when `vellumKeystore*` properties
+are set (see `android/gradle.properties`); otherwise with the local Android debug key, which
+is fine for testing but should be replaced before distributing widely.
 
 ### Environment Variables
 
@@ -145,8 +176,11 @@ DATABASE_URL=postgresql://...
 # Auth (optional)
 NEON_AUTH_URL=https://...
 
-# AI Features (optional)
+# AI outlines (optional — generation works without it)
 GEMINI_API_KEY=
+
+# Public site URL used in sitemap.xml / robots.txt (optional; defaults to the request host)
+SITE_URL=https://your-domain
 
 # Admin Access (optional)
 ADMIN_EMAILS=admin@example.com
@@ -262,3 +296,7 @@ For issues or questions:
 - [Changes Log](./CHANGES_SUMMARY.md)
 
 **Built with Neon Auth & Lakebase Postgres** 🚀
+
+---
+
+Made in Philippines by John Lloyd Suarez.

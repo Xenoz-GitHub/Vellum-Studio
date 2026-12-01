@@ -245,10 +245,17 @@ export function autoRepairDocument(doc: PresentationDocument): PresentationDocum
   const repairedSlides: Slide[] = doc.slides.map((slide) => {
     const bgHex = slide.background.color || doc.tokens.colors.background || '#FFFFFF';
     const fixedElements = slide.elements.map((el) => {
-      const clampedWidth = Math.min(el.width, doc.width - 16);
-      const clampedHeight = Math.min(el.height, doc.height - 16);
-      const clampedX = Math.max(8, Math.min(el.x, doc.width - clampedWidth - 8));
-      const clampedY = Math.max(8, Math.min(el.y, doc.height - clampedHeight - 8));
+      // Ambient decorations (blurred / faint shapes) may intentionally bleed off-canvas,
+      // and elements already inside the canvas (including full-bleed backgrounds) keep
+      // their geometry. Only genuinely overflowing elements are pulled back inside.
+      const isAmbientShape = el.type === 'shape' && ((el.blur ?? 0) > 0 || el.opacity <= 0.45);
+      const overflows =
+        el.x < 0 || el.y < 0 || el.x + el.width > doc.width + 2 || el.y + el.height > doc.height + 2;
+      const shouldClamp = overflows && !isAmbientShape;
+      const clampedWidth = shouldClamp ? Math.min(el.width, doc.width - 16) : el.width;
+      const clampedHeight = shouldClamp ? Math.min(el.height, doc.height - 16) : el.height;
+      const clampedX = shouldClamp ? Math.max(8, Math.min(el.x, doc.width - clampedWidth - 8)) : el.x;
+      const clampedY = shouldClamp ? Math.max(8, Math.min(el.y, doc.height - clampedHeight - 8)) : el.y;
 
       if (el.type === 'text') {
         const bg = resolveEffectiveBackgroundHex(el, slide, bgHex);

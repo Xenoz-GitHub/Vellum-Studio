@@ -364,27 +364,92 @@ html {
   animation: gradient-shift 3s ease infinite;
 }
 
-/* Professional Scrollbar */
-::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
-
-::-webkit-scrollbar-track {
-  background: #f1f5f9;
-}
-
-::-webkit-scrollbar-thumb {
-  background: linear-gradient(180deg, #8b5cf6, #ec4899);
-  border-radius: 5px;
-}
-
+/* Neutral scrollbars that follow the active theme */
 ::-webkit-scrollbar-thumb:hover {
-  background: linear-gradient(180deg, #7c3aed, #db2777);
+  background: var(--text-muted);
 }
 
-/* Firefox Scrollbar */
 * {
   scrollbar-width: thin;
-  scrollbar-color: #8b5cf6 #f1f5f9;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+/* ===================== Public site (landing, download) ===================== */
+.vl {
+  --vl-paper: #F5F6FA;
+  --vl-paper-2: #ECEEF5;
+  --vl-card: #FFFFFF;
+  --vl-ink: #15172B;
+  --vl-muted: #565B78;
+  --vl-line: #DCDFEA;
+  --vl-signal: #3530E8;
+  --vl-signal-ink: #FFFFFF;
+  --vl-signal-soft: #E7E6FD;
+  --vl-sun: #FFC93C;
+  --vl-sun-ink: #3A2A00;
+  --vl-warn-bg: #FFF6DB;
+  --vl-warn-line: #F2C94C;
+  --vl-warn-ink: #5C4300;
+  background: var(--vl-paper);
+  color: var(--vl-ink);
+  font-family: "DM Sans", var(--font-body);
+}
+
+.dark .vl {
+  --vl-paper: #0E1020;
+  --vl-paper-2: #151831;
+  --vl-card: #191C36;
+  --vl-ink: #EEF0FA;
+  --vl-muted: #A3A8C6;
+  --vl-line: #2A2E52;
+  --vl-signal: #8D89FF;
+  --vl-signal-ink: #0E1020;
+  --vl-signal-soft: #24265A;
+  --vl-sun: #FFD15C;
+  --vl-sun-ink: #2A1F00;
+  --vl-warn-bg: #2B2410;
+  --vl-warn-line: #806319;
+  --vl-warn-ink: #FBE7A6;
+}
+
+.vl-display {
+  font-family: "Bricolage Grotesque", var(--font-display);
+  font-optical-sizing: auto;
+  letter-spacing: -0.035em;
+  line-height: 0.98;
+}
+
+.vl a:focus-visible,
+.vl button:focus-visible,
+.vl textarea:focus-visible,
+.vl input:focus-visible,
+.vl summary:focus-visible {
+  outline: 3px solid var(--vl-signal);
+  outline-offset: 2px;
+}
+
+.vl-highlight {
+  background: linear-gradient(transparent 58%, var(--vl-sun) 58%, var(--vl-sun) 92%, transparent 92%);
+  padding: 0 0.06em;
+}
+
+@keyframes vlDeal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) rotate(var(--vl-rot-from, 0deg));
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(var(--vl-rot, 0deg));
+  }
+}
+
+.vl-deal {
+  animation: vlDeal 520ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vl-deal {
+    animation: none;
+  }
 }

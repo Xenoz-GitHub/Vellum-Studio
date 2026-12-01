@@ -30,7 +30,15 @@ export interface CutoutItemDef {
     | 'Retro Tech'
     | 'Nature & Fauna'
     | 'Ribbons & Badges'
-    | 'Sparkles & Hearts';
+    | 'Sparkles & Hearts'
+    | 'Infographics'
+    | 'Callouts & Labels'
+    | 'Abstract & Blobs'
+    | 'Social & UI'
+    | 'Philippine Pride'
+    | 'Food & Drinks'
+    | 'Sports & Games'
+    | 'Events & Music';
   keywords: string[];
   defaultWidth: number;
   defaultHeight: number;

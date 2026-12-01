@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Vellum Studio</title>
+  <style>
+    :root { color-scheme: light dark; --paper:#F5F6FA; --card:#FFFFFF; --ink:#15172B; --muted:#565B78; --line:#DCDFEA; --signal:#3530E8; --signal-ink:#FFFFFF; --warn:#FFF6DB; --warn-line:#F2C94C; --warn-ink:#5C4300; }
+    @media (prefers-color-scheme: dark) { :root { --paper:#0E1020; --card:#191C36; --ink:#EEF0FA; --muted:#A3A8C6; --line:#2A2E52; --signal:#8D89FF; --signal-ink:#0E1020; --warn:#2B2410; --warn-line:#806319; --warn-ink:#FBE7A6; } }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; background: var(--paper); color: var(--ink); font-family: system-ui, -apple-system, Roboto, sans-serif; display: flex; align-items: center; justify-content: center; padding: 24px 18px; }
+    main { width: 100%; max-width: 420px; }
+    .mark { width: 56px; height: 56px; }
+    h1 { font-size: 1.9rem; line-height: 1.1; letter-spacing: -0.02em; margin: 18px 0 8px; }
+    p { color: var(--muted); line-height: 1.5; margin: 0 0 18px; }
+    label { display: block; font-weight: 600; margin-bottom: 6px; }
+    input { width: 100%; height: 50px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); color: var(--ink); padding: 0 14px; font-size: 16px; }
+    input:focus { outline: 3px solid var(--signal); outline-offset: 1px; }
+    button { margin-top: 14px; width: 100%; height: 50px; border: 0; border-radius: 999px; background: var(--signal); color: var(--signal-ink); font-size: 16px; font-weight: 700; }
+    .hint { font-size: 14px; margin-top: 10px; }
+    .note { display: none; margin-bottom: 18px; padding: 12px 14px; border-radius: 14px; background: var(--warn); border: 1px solid var(--warn-line); color: var(--warn-ink); font-size: 14px; line-height: 1.45; }
+  </style>
+</head>
+<body>
+  <main>
+    <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#3530E8"/><path d="M8.5 9.5 L16 23 L23.5 9.5" fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="23.5" cy="9.5" r="2.6" fill="#FFC93C"/></svg>
+    <h1>Welcome to Vellum Studio</h1>
+    <div class="note" id="offline" role="alert">We couldn’t reach the studio. Check your internet connection or the address below, then try again.</div>
+    <p>Enter the address of the Vellum Studio website you use. You only need to do this once.</p>
+    <form id="form">
+      <label for="url">Website address</label>
+      <input id="url" type="url" inputmode="url" autocomplete="url" placeholder="https://your-vellum-site.com" required />
+      <button type="submit">Open Vellum Studio</button>
+      <p class="hint">Tip: it’s the same address you open in your phone’s browser.</p>
+    </form>
+  </main>
+  <script>
+    (function () {
+      var input = document.getElementById('url');
+      if (location.search.indexOf('offline=1') !== -1) document.getElementById('offline').style.display = 'block';
+      try { if (window.VellumSetup) input.value = window.VellumSetup.currentUrl() || ''; } catch (e) {}
+      document.getElementById('form').addEventListener('submit', function (e) {
+        e.preventDefault();
+        var v = (input.value || '').trim();
+        if (!v) { input.focus(); return; }
+        if (window.VellumSetup) window.VellumSetup.saveUrl(v);
+      });
+    })();
+  </script>
+</body>
+</html>

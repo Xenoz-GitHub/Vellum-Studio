@@ -1,0 +1,59 @@
+plugins {
+    id 'com.android.application'
+}
+
+def vellumUrl = (project.findProperty('vellumUrl') ?: '').toString().trim()
+def releaseKeystore = project.findProperty('vellumKeystore')
+
+android {
+    namespace 'ph.vellum.studio'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'ph.vellum.studio'
+        minSdk 24
+        targetSdk 35
+        versionCode Integer.parseInt((project.findProperty('vellumVersionCode') ?: '1').toString())
+        versionName((project.findProperty('vellumVersionName') ?: '1.0.0').toString())
+        buildConfigField 'String', 'START_URL', "\"${vellumUrl.replace('"', '')}\""
+    }
+
+    signingConfigs {
+        release {
+            if (releaseKeystore) {
+                storeFile file(releaseKeystore)
+                storePassword project.findProperty('vellumKeystorePassword')
+                keyAlias project.findProperty('vellumKeyAlias')
+                keyPassword project.findProperty('vellumKeyPassword')
+            } else {
+                // Falls back to the standard local Android debug key for test installs.
+                def debugKs = new File(System.getProperty('user.home'), '.android/debug.keystore')
+                storeFile debugKs
+                storePassword 'android'
+                keyAlias 'androiddebugkey'
+                keyPassword 'android'
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.release
+        }
+        debug {
+            applicationIdSuffix '.debug'
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

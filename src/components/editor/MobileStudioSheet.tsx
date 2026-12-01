@@ -48,6 +48,7 @@ import {
 } from '../../core/data-presets';
 import { getRansomTileStyle } from '../../core/text-effects';
 import type { TextPresetInput, UploadedAssetItem } from './StudioLeftDrawer';
+import { getExtraTextPresets } from '../../core/text-presets';
 
 const RETRO_DIALOG_PRESETS: Array<Record<string, unknown> & { name: string; id: string }> = [
   {
@@ -121,6 +122,14 @@ const ELEMENT_CATEGORIES = [
   'Nature & Fauna',
   'Ribbons & Badges',
   'Sparkles & Hearts',
+  'Infographics',
+  'Callouts & Labels',
+  'Abstract & Blobs',
+  'Social & UI',
+  'Philippine Pride',
+  'Food & Drinks',
+  'Sports & Games',
+  'Events & Music',
   'Shapes',
 ];
 
@@ -302,6 +311,7 @@ export function MobileElementsBrowser({
       fontWeight: 400,
       color: doc.tokens.colors.ink,
     },
+    ...getExtraTextPresets(doc.tokens),
   ];
 
   const subTabs: Array<{ id: MobileBrowseTab; label: string; icon: React.ReactNode }> = [
@@ -916,7 +926,15 @@ export function MobileElementsBrowser({
                 ) : (
                   <div
                     className="truncate text-base"
-                    style={{ fontFamily: preset.fontFamily, fontWeight: preset.fontWeight }}
+                    style={{
+                      fontFamily: preset.fontFamily,
+                      fontWeight: preset.fontWeight,
+                      fontStyle: preset.fontStyle || 'normal',
+                      textShadow: preset.textShadow,
+                      ...(preset.gradientText
+                        ? { backgroundImage: preset.gradientText, WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent' }
+                        : {}),
+                    }}
                   >
                     {preset.previewText || preset.name}
                   </div>

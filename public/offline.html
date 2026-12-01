@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Offline — Vellum Studio</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #F5F6FA; color: #15172B; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; padding: 24px; box-sizing: border-box; text-align: center; }
+    @media (prefers-color-scheme: dark) { body { background: #0E1020; color: #EEF0FA; } p { color: #A3A8C6 !important; } }
+    img { width: 72px; height: 72px; }
+    h1 { font-size: 1.6rem; margin: 16px 0 8px; }
+    p { color: #565B78; max-width: 34ch; margin: 0 auto 20px; line-height: 1.5; }
+    button { height: 44px; padding: 0 22px; border-radius: 999px; border: 0; background: #3530E8; color: #fff; font-weight: 600; font-size: 1rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <img src="/icons/icon-192.png" alt="" />
+    <h1>You’re offline</h1>
+    <p>Vellum Studio needs a connection to open and save your designs. Check your internet, then try again.</p>
+    <button type="button" onclick="location.reload()">Try again</button>
+  </main>
+</body>
+</html>

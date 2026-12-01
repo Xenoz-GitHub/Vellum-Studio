@@ -1,5 +1,5 @@
 {
-  "name": "react-example",
+  "name": "vellum-studio",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -9,7 +9,11 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "tsx --test src/core/engine.test.ts src/core/smart-generator.test.ts",
+    "icons": "node scripts/generate-icons.mjs",
+    "android:build": "node scripts/android-build.mjs",
+    "android:publish": "node scripts/android-build.mjs --publish-only"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

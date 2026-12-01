@@ -27,6 +27,21 @@ export default defineConfig(() => {
           }
         },
       },
+      // Writes static sitemap.xml / robots.txt into dist/ when SITE_URL is set
+      // (e.g. SITE_URL=https://vellum.example.com npm run build) so static hosts
+      // serve them too. The Express server also serves them dynamically.
+      {
+        name: 'static-sitemap',
+        apply: 'build',
+        async closeBundle(): Promise<void> {
+          const siteUrl = process.env.SITE_URL;
+          const distDir = path.resolve(__dirname, 'dist');
+          if (!siteUrl || !fs.existsSync(distDir)) return;
+          const {buildSitemapXml, buildRobotsTxt} = await import('./src/lib/sitemap');
+          fs.writeFileSync(path.join(distDir, 'sitemap.xml'), buildSitemapXml(siteUrl));
+          fs.writeFileSync(path.join(distDir, 'robots.txt'), buildRobotsTxt(siteUrl));
+        },
+      },
     ],
     resolve: {
       alias: {

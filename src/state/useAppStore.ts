@@ -10,7 +10,8 @@ export type AppRoute =
   | { page: 'editor'; id: string }
   | { page: 'profile' }
   | { page: 'admin' }
-  | { page: 'share'; token: string };
+  | { page: 'share'; token: string }
+  | { page: 'download' };
 
 export interface UserProfile {
   uid: string;
@@ -62,6 +63,7 @@ export function parsePathname(pathname: string, search = ''): AppRoute {
   if (pathname === '/create') return { page: 'create' };
   if (pathname === '/profile') return { page: 'profile' };
   if (pathname === '/admin') return { page: 'admin' };
+  if (pathname === '/download' || pathname === '/download/') return { page: 'download' };
   return { page: 'landing' };
 }
 
@@ -81,6 +83,8 @@ export function routeToPath(route: AppRoute): string {
       return '/admin';
     case 'share':
       return `/share/${route.token}`;
+    case 'download':
+      return '/download';
     case 'landing':
     default:
       return '/';

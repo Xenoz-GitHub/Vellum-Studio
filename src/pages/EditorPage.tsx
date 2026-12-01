@@ -591,15 +591,16 @@ export function EditorPage({ presentationId }: { presentationId: string }) {
       fontFamily: preset?.fontFamily || doc.tokens.typography.bodyFont,
       fontSize: preset?.fontSize || 22,
       fontWeight: preset?.fontWeight || 400,
-      fontStyle: 'normal',
+      fontStyle: preset?.fontStyle ?? 'normal',
       lineHeight: preset?.lineHeight ?? 1.3,
-      letterSpacing: 0,
+      letterSpacing: preset?.letterSpacing ?? 0,
       textAlign:
         preset?.backgroundColor || isSticker || isRansom || (preset && preset.fontSize >= 36)
           ? 'center'
           : 'left',
       color: preset?.color || doc.tokens.colors.ink,
       textShadow: preset?.textShadow,
+      gradientText: preset?.gradientText,
       textEffect: preset?.textEffect ?? 'none',
       outlineColor: preset?.outlineColor,
       outlineWidth: preset?.outlineWidth,
