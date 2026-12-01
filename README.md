@@ -273,6 +273,21 @@ GUEST_TOKEN_SECRET=
 4. Put it behind HTTPS (a load balancer or reverse proxy) and set `TRUST_PROXY=1`.
 5. Check sign-in, a guest workspace, an upload and a PPTX export on the live site.
 
+### Cloudflare Workers (free plan)
+
+Live at **https://app.vellumstudio.workers.dev**. The web app is served as static files and
+the API runs as the `app` Worker (`cloudflare.config.ts`); uploads are stored in Workers KV
+and PowerPoint files are built in the browser.
+
+```bash
+npm run cf:dev       # build-time checks: npx cf build --mode cloudflare; local run: npx vite preview --mode cloudflare
+npm run cf:deploy -- --secrets-file .cloudflare-secrets.json
+```
+
+`.cloudflare-secrets.json` (git-ignored) holds `DATABASE_URL` and `GUEST_TOKEN_SECRET`;
+local runs read the same keys from `.dev.vars`. Add the live address to Neon Auth's allowed
+domains so sign-in works there.
+
 ### Environment Variables for Production
 
 Set these on your hosting platform:

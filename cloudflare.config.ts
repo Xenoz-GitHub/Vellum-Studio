@@ -8,7 +8,8 @@ import { bindings, defineConfig } from 'cf/config';
  */
 export default defineConfig({
   worker: {
-    name: 'vellum-studio',
+    // Live at https://app.vellumstudio.workers.dev
+    name: 'app',
     entrypoint: './src/worker.ts',
     compatibilityDate: '2026-11-01',
     compatibilityFlags: ['nodejs_compat'],
@@ -20,8 +21,8 @@ export default defineConfig({
     },
     env: {
       ASSETS: bindings.assets(),
-      // Uploaded images and documents.
-      UPLOADS: bindings.kv(),
+      // Uploaded images and documents (the "vellum-studio-uploads" KV namespace).
+      UPLOADS: bindings.kv({ id: 'a0212155433e4312b8156d9dbe7729ef' }),
       // Rate limits enforced across Cloudflare's network (per key, per minute).
       SHARE_VERIFY_LIMIT: bindings.rateLimit({ namespace: '1001', simple: { limit: 5, period: 60 } }),
       GUEST_SESSION_LIMIT: bindings.rateLimit({ namespace: '1002', simple: { limit: 10, period: 60 } }),
